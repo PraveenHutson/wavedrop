@@ -7,6 +7,19 @@ interface PhotoArtProps {
 }
 
 export function PhotoArt({ photo, className = '', blurred = false }: PhotoArtProps) {
+  if (photo.dataUrl) {
+    return (
+      <div className={`relative overflow-hidden select-none bg-slate-900 ${className}`}>
+        <img
+          src={photo.dataUrl}
+          alt={photo.title}
+          draggable={false}
+          className={`w-full h-full object-cover ${blurred ? 'scale-125 blur-2xl opacity-90' : ''}`}
+        />
+      </div>
+    )
+  }
+
   return (
     <div
       className={`relative overflow-hidden select-none ${className}`}

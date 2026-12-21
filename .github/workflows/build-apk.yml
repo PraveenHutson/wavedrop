@@ -1,0 +1,67 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk WaveDrop-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveDrop-debug-apk
+          path: WaveDrop-debug.apk
+          retention-days: 30
+
+      - name: Publish Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: WaveDrop Android Test APK
+          body: |
+            Latest debug build of **WaveDrop** for Android testing.
+            - Includes native **Gallery Share Sheet** integration (`ACTION_SEND` & `ACTION_SEND_MULTIPLE`)
+            - Ambient radial aura **Receive** screen with floating `[ Receive | Send ]` pill toggle
+            - Top-right vertical three-dot (`⋮`) menu (Settings, Trusted devices, Network status, Light/Dark mode)
+          files: WaveDrop-debug.apk
+          make_latest: "true"

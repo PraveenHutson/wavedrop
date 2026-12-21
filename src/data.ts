@@ -26,6 +26,7 @@ export interface GalleryPhoto {
   gradient: string
   accent: string
   motif: 'sunset' | 'alpine' | 'coast' | 'city' | 'dunes' | 'arch'
+  dataUrl?: string
 }
 
 export const INITIAL_PEERS: PeerDevice[] = [

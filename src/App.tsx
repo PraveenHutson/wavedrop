@@ -5,6 +5,7 @@ import {
   GALLERY_PHOTOS,
   INITIAL_PEERS,
   type AppMode,
+  type GalleryPhoto,
   type MenuPanel,
   type PeerDevice,
   type VisibilityMode,
@@ -35,6 +36,7 @@ export default function App() {
   const [autoRevert, setAutoRevert] = useState(true)
   const [peers, setPeers] = useState<PeerDevice[]>(INITIAL_PEERS)
 
+  const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>(GALLERY_PHOTOS)
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>(['ph-1', 'ph-2', 'ph-3'])
   const [shareSheetOpen, setShareSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -46,7 +48,45 @@ export default function App() {
   const [transfer, setTransfer] = useState<ActiveTransfer | null>(null)
 
   const reduceMotion = osReduceMotion || manualReduceMotion
-  const selectedPhotos = GALLERY_PHOTOS.filter((p) => selectedPhotoIds.includes(p.id))
+  const selectedPhotos = galleryPhotos.filter((p) => selectedPhotoIds.includes(p.id))
+
+  // Accept real shared photos/files coming from Android Gallery Share Sheet (Capacitor MainActivity)
+  useEffect(() => {
+    const applyShared = (items: Array<{ name?: string; sizeMb?: number; dataUrl?: string }>) => {
+      if (!Array.isArray(items) || items.length === 0) return
+      const mapped: GalleryPhoto[] = items.map((item, idx) => ({
+        id: `shared-${Date.now()}-${idx}`,
+        title: item.name || `Shared item ${idx + 1}`,
+        sizeMb: typeof item.sizeMb === 'number' && item.sizeMb > 0 ? item.sizeMb : 1.2,
+        date: 'Today',
+        gradient: 'linear-gradient(135deg, #1E3A8A 0%, #3B6BFF 50%, #22D3EE 100%)',
+        accent: '#60A5FA',
+        motif: 'alpine',
+        dataUrl: item.dataUrl || undefined,
+      }))
+      setGalleryPhotos((prev) => [...mapped, ...prev.filter((p) => !p.id.startsWith('shared-'))])
+      setSelectedPhotoIds(mapped.map((m) => m.id))
+      setTransfer(null)
+      setShareSheetOpen(false)
+      setMode('send')
+      setPulseKey((k) => k + 1)
+    }
+
+    const win = window as unknown as {
+      __WAVEDROP_SHARED__?: Array<{ name?: string; sizeMb?: number; dataUrl?: string }>
+    }
+    if (win.__WAVEDROP_SHARED__?.length) {
+      applyShared(win.__WAVEDROP_SHARED__)
+      win.__WAVEDROP_SHARED__ = undefined
+    }
+
+    const handler = (ev: Event) => {
+      const custom = ev as CustomEvent<Array<{ name?: string; sizeMb?: number; dataUrl?: string }>>
+      applyShared(custom.detail)
+    }
+    window.addEventListener('wavedrop:shared-media', handler)
+    return () => window.removeEventListener('wavedrop:shared-media', handler)
+  }, [])
 
   // Toggle dark class on root for CSS custom properties
   useEffect(() => {
@@ -129,9 +169,9 @@ export default function App() {
         : 'Discovery is off. Switch visibility on in the menu'
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center px-4 py-4 gap-4">
-      {/* Quiet desktop preview bar outside the phone frame */}
-      <div className="flex flex-wrap items-center justify-center gap-3">
+    <div className="min-h-screen flex flex-col items-center justify-center sm:px-4 sm:py-4 sm:gap-4 p-0">
+      {/* Quiet desktop preview bar outside the phone frame (hidden on native/mobile screens) */}
+      <div className="hidden sm:flex flex-wrap items-center justify-center gap-3">
         <div className="flex items-center gap-2 pr-2">
           <span
             className="w-7 h-7 rounded-lg flex items-center justify-center shadow-sm"
@@ -191,12 +231,14 @@ export default function App() {
         </button>
       </div>
 
-      {/* Mobile Device Viewport */}
+      {/* Mobile Device Viewport — full-bleed on phones, framed on desktop */}
       <main
-        className="relative w-full max-w-[390px] h-[min(780px,calc(100svh-88px))] min-h-[580px] rounded-[46px] overflow-hidden border-[6px] flex flex-col"
+        className="relative w-full h-[100svh] sm:max-w-[390px] sm:h-[min(780px,calc(100svh-88px))] sm:min-h-[580px] sm:rounded-[46px] overflow-hidden sm:border-[6px] flex flex-col"
         style={{
           background: 'var(--phone-bg)',
           borderColor: darkMode ? '#1E293B' : '#FFFFFF',
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
           boxShadow: darkMode
             ? '0 32px 80px rgba(0,0,0,0.65)'
             : '0 28px 70px rgba(15,23,42,0.16)',
@@ -234,7 +276,7 @@ export default function App() {
                 direction={transfer.direction}
                 phase={transfer.phase}
                 peer={transfer.peer}
-                photo={selectedPhotos[0] ?? GALLERY_PHOTOS[0]}
+                photo={selectedPhotos[0] ?? galleryPhotos[0] ?? GALLERY_PHOTOS[0]}
                 itemCount={Math.max(selectedPhotos.length, 1)}
                 progress={transfer.progress}
                 sasCode={transfer.sasCode}
@@ -251,7 +293,7 @@ export default function App() {
                 className="flex-1 min-h-0"
               >
                 <GalleryView
-                  photos={GALLERY_PHOTOS}
+                  photos={galleryPhotos}
                   selectedIds={selectedPhotoIds}
                   shareSheetOpen={shareSheetOpen}
                   peers={peers}

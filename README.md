@@ -14,6 +14,12 @@ A minimal, ambient-glow, cross-platform file sharing prototype built for **Andro
 - **FigJam Workflows & Architecture:** https://www.figma.com/board/S9umrt2ZIhNvYwxE0N4XLs
 - **Figma UI Design File:** https://www.figma.com/design/zm9CyD7EFBY6UbCZdIrZa1
 
+## Android Test APK
+Every push to `main` automatically builds **`WaveDrop-debug.apk`** via GitHub Actions (`.github/workflows/build-apk.yml`) with **native Android Gallery Share Sheet** support (`ACTION_SEND` & `ACTION_SEND_MULTIPLE`).
+
+- **Latest APK Download:** https://github.com/PraveenHutson/wavedrop/releases/tag/android-latest
+- **CI Build Logs & Artifacts:** https://github.com/PraveenHutson/wavedrop/actions
+
 ## Run Locally
 ```bash
 npm install
