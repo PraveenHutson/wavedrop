@@ -29,53 +29,6 @@ export interface GalleryPhoto {
   dataUrl?: string
 }
 
-export const INITIAL_PEERS: PeerDevice[] = [
-  {
-    id: 'macbook-pro',
-    name: 'MacBook Pro',
-    shortName: 'MacBook',
-    os: 'macOS',
-    trusted: true,
-    route: 'LAN · Wi-Fi 6',
-    initials: 'MP',
-    gradient: 'linear-gradient(135deg, #6366F1 0%, #8B5CF6 100%)',
-    autoAccept: true,
-  },
-  {
-    id: 'pixel-9',
-    name: 'Pixel 9 Pro',
-    shortName: 'Pixel 9',
-    os: 'Android',
-    trusted: false,
-    route: 'LAN · Wi-Fi 6',
-    initials: 'P9',
-    gradient: 'linear-gradient(135deg, #0EA5E9 0%, #10B981 100%)',
-    autoAccept: false,
-  },
-  {
-    id: 'iphone-16',
-    name: "Priya's iPhone",
-    shortName: 'Priya',
-    os: 'iOS',
-    trusted: true,
-    route: 'Direct · E2EE',
-    initials: 'PI',
-    gradient: 'linear-gradient(135deg, #3B82F6 0%, #22D3EE 100%)',
-    autoAccept: true,
-  },
-  {
-    id: 'studio-pc',
-    name: 'Studio PC',
-    shortName: 'Studio',
-    os: 'Windows',
-    trusted: false,
-    route: 'LAN · Ethernet',
-    initials: 'SP',
-    gradient: 'linear-gradient(135deg, #0284C7 0%, #2563EB 100%)',
-    autoAccept: false,
-  },
-]
-
 export const GALLERY_PHOTOS: GalleryPhoto[] = [
   {
     id: 'ph-1',

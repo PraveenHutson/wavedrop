@@ -146,6 +146,7 @@ public class WaveDropEngine {
     private volatile boolean bleScanning = false;
 
     private final AtomicBoolean beaconLoopActive = new AtomicBoolean(false);
+    private final AtomicBoolean subnetScanActive = new AtomicBoolean(false);
     private volatile List<Uri> sharedUris = Collections.emptyList();
 
     public WaveDropEngine(Context context, EventListener listener) {
@@ -208,6 +209,7 @@ public class WaveDropEngine {
                 sendBeaconOnce();
             } else if (!"off".equals(visibility)) {
                 sendProbeOnce();
+                if (peers.isEmpty()) scanLocalSubnetAsync();
             }
             emitNetworkStatusAsync();
         });
@@ -288,6 +290,7 @@ public class WaveDropEngine {
         startNsdDiscovery();
         startBleScanning();
         emitNetworkStatusNow();
+        scanLocalSubnetAsync();
     }
 
     public void stopAsync() {
@@ -326,6 +329,7 @@ public class WaveDropEngine {
             if (shouldAdvertise()) sendBeaconOnce();
             if (!nsdDiscovering) startNsdDiscovery();
             if (!bleScanning) startBleScanning();
+            scanLocalSubnetAsync();
             emitPeers();
             emitNetworkStatusNow();
         });
@@ -826,6 +830,25 @@ public class WaveDropEngine {
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()))) {
             socket.setSoTimeout(30000);
             JSONObject header = new JSONObject(in.readUTF());
+            // Lightweight discovery ping from another WaveDrop phone on the same Wi-Fi/hotspot
+            if ("hello".equals(header.optString("type", ""))) {
+                JSONObject reply = new JSONObject();
+                reply.put("id", deviceId);
+                reply.put("name", deviceName);
+                reply.put("os", "Android");
+                reply.put("port", TRANSFER_PORT);
+                reply.put("ready", shouldAdvertise());
+                out.writeUTF(reply.toString());
+                out.flush();
+                // Symmetric discovery so both phones see each other immediately
+                String callerId = header.optString("id", "");
+                String callerIp = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "";
+                if (!callerId.isEmpty() && !deviceId.equals(callerId) && !callerIp.isEmpty() && header.optBoolean("ready", false)) {
+                    peers.put(callerId, new PeerRecord(callerId, header.optString("name", "WaveDrop Device"), "Android", callerIp, TRANSFER_PORT, "Wi-Fi", false));
+                    emitPeers();
+                }
+                return;
+            }
             String senderName = header.optString("senderName", "Nearby Device");
             String senderOs = header.optString("senderOs", "Android");
             JSONArray files = header.optJSONArray("files");
@@ -1011,6 +1034,72 @@ public class WaveDropEngine {
                 if (activeClientSocket == socket) activeClientSocket = null;
             }
         });
+    }
+
+    // ==================== SUBNET TCP DISCOVERY FALLBACK ====================
+
+    /**
+     * Scans the local /24 Wi-Fi or hotspot subnet on TCP port 45455.
+     * Reliably discovers real nearby WaveDrop devices even when routers/hotspots
+     * silently drop UDP broadcast and mDNS multicast packets.
+     */
+    private void scanLocalSubnetAsync() {
+        if (destroyed || !running || !subnetScanActive.compareAndSet(false, true)) return;
+        safeExec(() -> {
+            ExecutorService pool = null;
+            try {
+                String myIp = getLocalIpv4();
+                if (myIp == null || myIp.isEmpty()) return;
+                int lastDot = myIp.lastIndexOf('.');
+                if (lastDot < 0) return;
+                String prefix = myIp.substring(0, lastDot + 1);
+                pool = Executors.newFixedThreadPool(24);
+                for (int i = 1; i <= 254; i++) {
+                    if (!running || destroyed) break;
+                    final String targetIp = prefix + i;
+                    if (targetIp.equals(myIp)) continue;
+                    pool.execute(() -> probeTcpPeer(targetIp));
+                }
+                pool.shutdown();
+                pool.awaitTermination(4, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+            } finally {
+                if (pool != null) pool.shutdownNow();
+                subnetScanActive.set(false);
+            }
+        });
+    }
+
+    private void probeTcpPeer(String targetIp) {
+        Socket s = null;
+        try {
+            s = new Socket();
+            s.connect(new InetSocketAddress(targetIp, TRANSFER_PORT), 280);
+            s.setSoTimeout(700);
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
+            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+            JSONObject hello = new JSONObject();
+            hello.put("type", "hello");
+            hello.put("id", deviceId);
+            hello.put("name", deviceName);
+            hello.put("ready", shouldAdvertise());
+            out.writeUTF(hello.toString());
+            out.flush();
+            String respText = in.readUTF();
+            JSONObject resp = new JSONObject(respText);
+            String id = resp.optString("id", "");
+            if (id.isEmpty() || deviceId.equals(id)) return;
+            if (!resp.optBoolean("ready", false)) return;
+            String name = resp.optString("name", "WaveDrop Device");
+            int port = resp.optInt("port", TRANSFER_PORT);
+            PeerRecord existing = peers.get(id);
+            boolean changed = existing == null || !existing.name.equals(name) || !targetIp.equals(existing.ip);
+            peers.put(id, new PeerRecord(id, name, resp.optString("os", "Android"), targetIp, port, "Wi-Fi", false));
+            if (changed) emitPeers();
+        } catch (Exception ignored) {
+        } finally {
+            closeQuietly(s);
+        }
     }
 
     // ==================== HELPERS ====================

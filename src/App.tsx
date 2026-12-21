@@ -3,7 +3,6 @@ import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
 import { ArrowDownToLine, ArrowUpFromLine, Radio } from 'lucide-react'
 import {
   GALLERY_PHOTOS,
-  INITIAL_PEERS,
   type AppMode,
   type GalleryPhoto,
   type MenuPanel,
@@ -143,13 +142,11 @@ export default function App() {
   const [manualReduceMotion, setManualReduceMotion] = useState(false)
   const [visibility, setVisibility] = useState<VisibilityMode>('everyone')
   const [autoRevert, setAutoRevert] = useState(true)
-  const [peers, setPeers] = useState<PeerDevice[]>(() => (detectIsNativeAndroid() ? [] : INITIAL_PEERS))
+  const [peers, setPeers] = useState<PeerDevice[]>([])
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus | null>(null)
 
   const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>(GALLERY_PHOTOS)
-  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>(() =>
-    detectIsNativeAndroid() ? [] : ['ph-1', 'ph-2', 'ph-3']
-  )
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([])
   const [shareSheetOpen, setShareSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [activePanel, setActivePanel] = useState<MenuPanel>(null)
@@ -212,7 +209,6 @@ export default function App() {
       const bridge = getNativeBridge()
       if (!bridge) return
       setIsNativeAndroid(true)
-      setPeers((prev) => (prev === INITIAL_PEERS ? [] : prev))
       try {
         applyStatus(JSON.parse(bridge.getStatusJson()) as NetworkStatus)
       } catch {
@@ -223,7 +219,6 @@ export default function App() {
 
     const onReady = (ev: Event) => {
       setIsNativeAndroid(true)
-      setPeers((prev) => (prev === INITIAL_PEERS ? [] : prev))
       const detail = (ev as CustomEvent<NetworkStatus>).detail
       if (detail) applyStatus(detail)
     }
@@ -542,14 +537,12 @@ export default function App() {
             setOnboarded(true)
             setMode('receive')
             setPulseKey((k) => k + 1)
-            setTapBanner({ peerName: peers[0]?.name ?? 'MacBook Pro', via: 'NFC Tap' })
-            window.setTimeout(() => setTapBanner(null), 2600)
-            startTransfer(peers[0] ?? INITIAL_PEERS[0], 'receiving')
+            setQrOpen(true)
           }}
           className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer transition-colors hover:bg-[var(--surface-soft)]"
           style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }}
         >
-          Simulate tap
+          Show QR
         </button>
       </div>
 
