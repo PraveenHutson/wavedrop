@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --stage-bg: #e9eef7;
+  --phone-bg: #f4f7fc;
+  --surface: #ffffff;
+  --surface-soft: #edf2f9;
+  --ink: #0f172a;
+  --ink-muted: #52607a;
+  --line: rgba(15, 23, 42, 0.08);
+  --accent: #3b6bff;
+  --accent-soft: rgba(59, 107, 255, 0.14);
+  --aura-core: rgba(59, 107, 255, 0.56);
+  --aura-mid: rgba(96, 178, 255, 0.36);
+  --success: #10b981;
+}
+
+.theme-dark {
+  --stage-bg: #04070e;
+  --phone-bg: #080d18;
+  --surface: #11192a;
+  --surface-soft: #182238;
+  --ink: #f1f5fb;
+  --ink-muted: #8fa0bc;
+  --line: rgba(255, 255, 255, 0.09);
+  --accent: #4c82ff;
+  --accent-soft: rgba(76, 130, 255, 0.22);
+  --aura-core: rgba(59, 107, 255, 0.62);
+  --aura-mid: rgba(34, 211, 238, 0.32);
+  --success: #34d399;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  min-height: 100%;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  background: var(--stage-bg);
+  color: var(--ink);
+  transition: background-color 280ms ease, color 280ms ease;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle AirDrop-inspired chromatic shimmer glitch pulse on connection handshake */
+@keyframes signal-glitch {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 0 0 rgba(34, 211, 238, 0));
+  }
+  18% {
+    transform: translate3d(-2px, 1px, 0) scale(1.015);
+    filter: drop-shadow(-3px 0 6px rgba(34, 211, 238, 0.55))
+      drop-shadow(3px 0 6px rgba(99, 102, 241, 0.55));
+  }
+  36% {
+    transform: translate3d(2px, -1px, 0) scale(1.02);
+    filter: drop-shadow(3px 0 8px rgba(59, 130, 246, 0.65))
+      drop-shadow(-3px 0 6px rgba(34, 211, 238, 0.45));
+  }
+  58% {
+    transform: translate3d(-1px, 0, 0) scale(1.01);
+    filter: drop-shadow(-1px 0 4px rgba(59, 130, 246, 0.45));
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 0 0 rgba(34, 211, 238, 0));
+  }
+}
+
+.glitch-connecting {
+  animation: signal-glitch 520ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glitch-connecting {
+    animation: none;
+  }
+}
+
+/* Subtle custom scrollbars inside phone frame */
+.phone-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+.phone-scroll {
+  scrollbar-width: none;
+}
