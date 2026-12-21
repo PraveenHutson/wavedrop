@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { QrCode, Smartphone, Laptop, Monitor, Plus } from 'lucide-react'
+import { QrCode, Smartphone, Laptop, Monitor, Plus, Wifi, Bluetooth } from 'lucide-react'
 import type { GalleryPhoto, OSType, PeerDevice } from '../data'
 import { PhotoArt } from './PhotoArt'
 
@@ -7,6 +7,7 @@ interface SendViewProps {
   selectedPhotos: GalleryPhoto[]
   peers: PeerDevice[]
   connectingPeerId: string | null
+  isNativeAndroid: boolean
   onSelectPeer: (peer: PeerDevice) => void
   onEditSelection: () => void
   onOpenQr: () => void
@@ -22,6 +23,7 @@ export function SendView({
   selectedPhotos,
   peers,
   connectingPeerId,
+  isNativeAndroid,
   onSelectPeer,
   onEditSelection,
   onOpenQr,
@@ -62,13 +64,15 @@ export function SendView({
         <div className="flex-1 min-w-0">
           <div className="text-[14px] font-semibold truncate" style={{ color: 'var(--ink)' }}>
             {selectedPhotos.length > 0
-              ? `${selectedPhotos.length} ${selectedPhotos.length === 1 ? 'photo' : 'photos'}`
-              : 'No photos selected'}
+              ? `${selectedPhotos.length} ${selectedPhotos.length === 1 ? 'item' : 'items'}`
+              : 'No items selected'}
           </div>
           <div className="text-[12px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
             {selectedPhotos.length > 0
               ? `${totalMb.toFixed(1)} MB ready`
-              : 'Pick items from Gallery'}
+              : isNativeAndroid
+                ? 'Share photos from Gallery'
+                : 'Pick items from Gallery'}
           </div>
         </div>
         <button
@@ -111,50 +115,77 @@ export function SendView({
           </motion.button>
         </div>
 
-        <div className="grid grid-cols-2 gap-3.5">
-          {peers.map((peer) => {
-            const isConnecting = connectingPeerId === peer.id
-            return (
-              <motion.button
-                key={peer.id}
-                type="button"
-                whileHover={{ scale: 1.03 }}
-                whileTap={{ scale: 0.94 }}
-                onClick={() => onSelectPeer(peer)}
-                className={`flex flex-col items-center gap-2 py-3.5 px-2 rounded-2xl cursor-pointer transition-colors hover:bg-[var(--surface-soft)] ${
-                  isConnecting ? 'glitch-connecting ring-2 ring-[#3B6BFF]' : ''
-                }`}
+        {peers.length === 0 ? (
+          <div className="py-10 px-4 text-center flex flex-col items-center gap-3">
+            <div className="relative w-14 h-14 flex items-center justify-center">
+              <motion.span
+                className="absolute inset-0 rounded-full border-2 border-[#3B6BFF]"
+                animate={{ scale: [0.85, 1.35], opacity: [0.65, 0] }}
+                transition={{ duration: 1.8, repeat: Infinity, ease: 'easeOut' }}
+              />
+              <div
+                className="w-12 h-12 rounded-full flex items-center justify-center"
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
-                <div className="relative">
-                  <div
-                    className="w-14 h-14 rounded-full flex items-center justify-center text-white text-[16px] font-bold shadow-sm"
-                    style={{ background: peer.gradient }}
-                  >
-                    {peer.initials}
+                <Wifi className="w-5 h-5" />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>
+                Looking for nearby devices...
+              </div>
+              <p className="text-[12px] leading-relaxed max-w-[230px]" style={{ color: 'var(--ink-muted)' }}>
+                Open WaveDrop on another device on the same Wi-Fi or Bluetooth and switch it to Receive.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3.5">
+            {peers.map((peer) => {
+              const isConnecting = connectingPeerId === peer.id
+              const isBle = peer.route.toLowerCase().includes('bluetooth')
+              return (
+                <motion.button
+                  key={peer.id}
+                  type="button"
+                  whileHover={{ scale: 1.03 }}
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => onSelectPeer(peer)}
+                  className={`flex flex-col items-center gap-2 py-3.5 px-2 rounded-2xl cursor-pointer transition-colors hover:bg-[var(--surface-soft)] ${
+                    isConnecting ? 'glitch-connecting ring-2 ring-[#3B6BFF]' : ''
+                  }`}
+                >
+                  <div className="relative">
+                    <div
+                      className="w-14 h-14 rounded-full flex items-center justify-center text-white text-[16px] font-bold shadow-sm"
+                      style={{ background: peer.gradient }}
+                    >
+                      {peer.initials}
+                    </div>
+                    <span
+                      className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full flex items-center justify-center border-2"
+                      style={{
+                        background: peer.trusted ? '#8B5CF6' : isBle ? '#0EA5E9' : '#0F172A',
+                        borderColor: 'var(--surface)',
+                      }}
+                      title={peer.os}
+                    >
+                      {isBle ? <Bluetooth className="w-2.5 h-2.5 text-white" /> : <OSIcon os={peer.os} />}
+                    </span>
                   </div>
-                  <span
-                    className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full flex items-center justify-center border-2"
-                    style={{
-                      background: peer.trusted ? '#8B5CF6' : '#0F172A',
-                      borderColor: 'var(--surface)',
-                    }}
-                    title={peer.os}
-                  >
-                    <OSIcon os={peer.os} />
-                  </span>
-                </div>
-                <div className="text-center leading-tight">
-                  <div className="text-[13px] font-semibold" style={{ color: 'var(--ink)' }}>
-                    {peer.name}
+                  <div className="text-center leading-tight">
+                    <div className="text-[13px] font-semibold truncate max-w-[125px]" style={{ color: 'var(--ink)' }}>
+                      {peer.name}
+                    </div>
+                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--ink-muted)' }}>
+                      {peer.route}
+                    </div>
                   </div>
-                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--ink-muted)' }}>
-                    {peer.os} · {peer.trusted ? 'Trusted' : 'Nearby'}
-                  </div>
-                </div>
-              </motion.button>
-            )
-          })}
-        </div>
+                </motion.button>
+              )
+            })}
+          </div>
+        )}
 
         <button
           type="button"

@@ -2,6 +2,14 @@ import { motion, AnimatePresence } from 'motion/react'
 import { X, ShieldCheck, CheckCircle2 } from 'lucide-react'
 import type { MenuPanel, PeerDevice, VisibilityMode } from '../data'
 
+export interface NetworkStatus {
+  wifiIp: string
+  wifiReady: boolean
+  mdnsActive: boolean
+  bleActive: boolean
+  serverReady: boolean
+}
+
 interface SettingsSheetProps {
   panel: MenuPanel
   deviceName: string
@@ -10,6 +18,7 @@ interface SettingsSheetProps {
   darkMode: boolean
   reduceMotion: boolean
   peers: PeerDevice[]
+  networkStatus: NetworkStatus | null
   onClose: () => void
   onChangeDeviceName: (name: string) => void
   onChangeVisibility: (mode: VisibilityMode) => void
@@ -27,6 +36,7 @@ export function SettingsSheet({
   darkMode,
   reduceMotion,
   peers,
+  networkStatus,
   onClose,
   onChangeDeviceName,
   onChangeVisibility,
@@ -205,10 +215,28 @@ export function SettingsSheet({
               {panel === 'network' && (
                 <div className="space-y-2.5">
                   {[
-                    { name: 'Local discovery (mDNS)', status: 'Active' },
-                    { name: 'Encrypted channel (TLS 1.3)', status: 'Verified' },
-                    { name: 'Wi-Fi 6 direct lane', status: 'Ready' },
-                    { name: 'WebRTC relay fallback', status: 'Standby' },
+                    {
+                      name: networkStatus?.wifiIp
+                        ? `Wi-Fi IP (${networkStatus.wifiIp})`
+                        : 'Wi-Fi discovery (UDP + LAN)',
+                      status: networkStatus ? (networkStatus.wifiReady ? 'Active' : 'No Wi-Fi') : 'Active',
+                      ok: networkStatus ? networkStatus.wifiReady : true,
+                    },
+                    {
+                      name: 'mDNS / Bonjour (_wavedrop._tcp)',
+                      status: networkStatus ? (networkStatus.mdnsActive ? 'Running' : 'Idle') : 'Running',
+                      ok: networkStatus ? networkStatus.mdnsActive : true,
+                    },
+                    {
+                      name: 'Bluetooth LE proximity scan',
+                      status: networkStatus ? (networkStatus.bleActive ? 'Scanning' : 'Permission off') : 'Standby',
+                      ok: networkStatus ? networkStatus.bleActive : true,
+                    },
+                    {
+                      name: 'Direct receive server (port 45455)',
+                      status: networkStatus ? (networkStatus.serverReady ? 'Ready' : 'Stopped') : 'Ready',
+                      ok: networkStatus ? networkStatus.serverReady : true,
+                    },
                   ].map((item) => (
                     <div
                       key={item.name}
@@ -221,7 +249,11 @@ export function SettingsSheet({
                       <span className="text-[13.5px] font-medium" style={{ color: 'var(--ink)' }}>
                         {item.name}
                       </span>
-                      <span className="flex items-center gap-1.5 text-[12px] font-semibold text-emerald-500">
+                      <span
+                        className={`flex items-center gap-1.5 text-[12px] font-semibold ${
+                          item.ok ? 'text-emerald-500' : 'text-amber-500'
+                        }`}
+                      >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         {item.status}
                       </span>

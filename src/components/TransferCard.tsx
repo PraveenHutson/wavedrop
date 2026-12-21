@@ -1,16 +1,17 @@
 import { motion } from 'motion/react'
-import { Check } from 'lucide-react'
+import { Check, AlertCircle } from 'lucide-react'
 import type { GalleryPhoto, PeerDevice } from '../data'
 import { PhotoArt } from './PhotoArt'
 
 interface TransferCardProps {
   direction: 'sending' | 'receiving'
-  phase: 'connecting' | 'transferring' | 'complete'
+  phase: 'connecting' | 'transferring' | 'complete' | 'error'
   peer: PeerDevice
   photo: GalleryPhoto
   itemCount: number
   progress: number
   sasCode: string
+  errorMessage?: string
   reduceMotion: boolean
   onCancel: () => void
 }
@@ -23,6 +24,7 @@ export function TransferCard({
   itemCount,
   progress,
   sasCode,
+  errorMessage,
   reduceMotion,
   onCancel,
 }: TransferCardProps) {
@@ -33,13 +35,18 @@ export function TransferCard({
   const statusLabel =
     phase === 'connecting'
       ? 'Connecting...'
-      : phase === 'complete'
-        ? direction === 'receiving'
-          ? 'Saved to Gallery'
-          : 'Sent'
-        : direction === 'receiving'
-          ? 'Receiving...'
-          : 'Sending...'
+      : phase === 'error'
+        ? 'Transfer stopped'
+        : phase === 'complete'
+          ? direction === 'receiving'
+            ? 'Saved to Gallery'
+            : 'Sent'
+          : direction === 'receiving'
+            ? 'Receiving...'
+            : 'Sending...'
+
+  const ringColor =
+    phase === 'complete' ? '#34D399' : phase === 'error' ? '#F87171' : '#60A5FA'
 
   return (
     <motion.div
@@ -76,7 +83,9 @@ export function TransferCard({
           boxShadow:
             phase === 'complete'
               ? '0 24px 56px rgba(16,185,129,0.28)'
-              : '0 24px 56px rgba(15,23,42,0.26)',
+              : phase === 'error'
+                ? '0 24px 56px rgba(239,68,68,0.25)'
+                : '0 24px 56px rgba(15,23,42,0.26)',
         }}
       >
         <PhotoArt
@@ -85,14 +94,16 @@ export function TransferCard({
           className="w-full h-full transition-all duration-500"
         />
 
-        {/* Soft dark scrim for legible white ring & text */}
+        {/* Scrim */}
         <div
           className="absolute inset-0 transition-colors duration-500"
           style={{
             background:
               phase === 'complete'
                 ? 'linear-gradient(to top, rgba(6,78,59,0.72), rgba(15,23,42,0.18))'
-                : 'rgba(10, 15, 28, 0.36)',
+                : phase === 'error'
+                  ? 'rgba(30, 12, 16, 0.62)'
+                  : 'rgba(10, 15, 28, 0.36)',
           }}
         />
 
@@ -112,12 +123,19 @@ export function TransferCard({
                 cx="48"
                 cy="48"
                 r={radius}
-                stroke={phase === 'complete' ? '#34D399' : '#60A5FA'}
+                stroke={ringColor}
                 strokeWidth="6"
                 strokeLinecap="round"
                 fill="none"
                 strokeDasharray={circumference}
-                animate={{ strokeDashoffset: phase === 'connecting' ? circumference * 0.72 : strokeOffset }}
+                animate={{
+                  strokeDashoffset:
+                    phase === 'connecting'
+                      ? circumference * 0.72
+                      : phase === 'error'
+                        ? circumference * 0.85
+                        : strokeOffset,
+                }}
                 transition={{ duration: 0.25, ease: 'easeOut' }}
               />
             </svg>
@@ -131,6 +149,8 @@ export function TransferCard({
                 >
                   <Check className="w-5 h-5 text-white" strokeWidth={3} />
                 </motion.div>
+              ) : phase === 'error' ? (
+                <AlertCircle className="w-8 h-8 text-rose-400" strokeWidth={2.2} />
               ) : (
                 <span className="text-[17px] font-bold tabular-nums">
                   {phase === 'connecting' ? '···' : `${Math.round(progress)}%`}
@@ -139,14 +159,15 @@ export function TransferCard({
             </div>
           </div>
 
-          <div className="text-center px-4">
+          <div className="text-center px-5">
             <div className="text-[17px] font-bold tracking-tight">{statusLabel}</div>
-            <div className="text-[12px] text-white/80 mt-0.5 tabular-nums">
-              {itemCount} {itemCount === 1 ? 'photo' : 'photos'} · {peer.route}
+            <div className="text-[12px] text-white/85 mt-0.5 tabular-nums leading-snug">
+              {phase === 'error' && errorMessage
+                ? errorMessage
+                : `${itemCount} ${itemCount === 1 ? 'item' : 'items'} · ${peer.route}`}
             </div>
           </div>
 
-          {/* Cancel / Done pill button */}
           <motion.button
             type="button"
             whileTap={{ scale: 0.94 }}
@@ -157,13 +178,13 @@ export function TransferCard({
               color: phase === 'complete' ? '#FFFFFF' : '#0F172A',
             }}
           >
-            {phase === 'complete' ? 'Done' : 'Cancel'}
+            {phase === 'complete' || phase === 'error' ? 'Done' : 'Cancel'}
           </motion.button>
         </div>
       </motion.div>
 
-      {/* SAS code shown only for first-time untrusted peers */}
-      {!peer.trusted && phase !== 'complete' && (
+      {/* Match code shown only for first-time untrusted peers while active */}
+      {!peer.trusted && phase !== 'complete' && phase !== 'error' && sasCode && (
         <div
           className="mt-4 px-3.5 py-1.5 rounded-full text-[12px] font-semibold border tabular-nums"
           style={{

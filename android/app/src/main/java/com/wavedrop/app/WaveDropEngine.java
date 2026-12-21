@@ -1,0 +1,943 @@
+package com.wavedrop.app;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.AdvertiseCallback;
+import android.bluetooth.le.AdvertiseData;
+import android.bluetooth.le.AdvertiseSettings;
+import android.bluetooth.le.BluetoothLeAdvertiser;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelUuid;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+import androidx.core.content.ContextCompat;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Native local Wi-Fi (UDP broadcast + mDNS NsdManager) + BLE presence engine
+ * and direct TCP binary file transfer server/client for WaveDrop Android.
+ */
+public class WaveDropEngine {
+
+    public interface EventListener {
+        void onPeersChanged(String peersJson);
+        void onTransferEvent(String eventJson);
+        void onNetworkStatus(String statusJson);
+    }
+
+    private static final int DISCOVERY_PORT = 45454;
+    private static final int TRANSFER_PORT = 45455;
+    private static final String SERVICE_TYPE = "_wavedrop._tcp.";
+    private static final UUID BLE_SERVICE_UUID =
+        UUID.fromString("7d8c2a10-4b9f-4e6a-9c31-a0b1c2d3e4f5");
+    private static final long PEER_TTL_MS = 6500L;
+
+    public static class PeerRecord {
+        public final String id;
+        public String name;
+        public String os;
+        public String ip;
+        public int port;
+        public String transport; // "Wi-Fi" or "Bluetooth"
+        public boolean readyToReceive;
+        public long lastSeenMs;
+
+        PeerRecord(String id, String name, String os, String ip, int port, String transport, boolean ready) {
+            this.id = id;
+            this.name = name;
+            this.os = os;
+            this.ip = ip;
+            this.port = port;
+            this.transport = transport;
+            this.readyToReceive = ready;
+            this.lastSeenMs = System.currentTimeMillis();
+        }
+    }
+
+    private final Context context;
+    private final EventListener listener;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ConcurrentHashMap<String, PeerRecord> peers = new ConcurrentHashMap<>();
+    private final String deviceId;
+
+    private volatile String deviceName = Build.MODEL != null ? Build.MODEL : "Android Phone";
+    private volatile String visibility = "everyone"; // everyone | trusted | off
+    private volatile boolean isReceivingScreen = true;
+    private volatile boolean running = false;
+    private volatile boolean cancelRequested = false;
+
+    private WifiManager.MulticastLock multicastLock;
+    private DatagramSocket udpSocket;
+    private ServerSocket tcpServer;
+    private Socket activeClientSocket;
+    private NsdManager nsdManager;
+    private NsdManager.RegistrationListener nsdRegListener;
+    private NsdManager.DiscoveryListener nsdDiscListener;
+    private boolean nsdRegistered = false;
+    private boolean nsdDiscovering = false;
+
+    private BluetoothLeAdvertiser bleAdvertiser;
+    private BluetoothLeScanner bleScanner;
+    private boolean bleAdvertising = false;
+    private boolean bleScanning = false;
+
+    private final AtomicBoolean beaconLoopActive = new AtomicBoolean(false);
+    private List<Uri> sharedUris = Collections.emptyList();
+
+    public WaveDropEngine(Context context, EventListener listener) {
+        this.context = context.getApplicationContext();
+        this.listener = listener;
+        this.deviceId = "wd-" + UUID.randomUUID().toString().substring(0, 8);
+        this.nsdManager = (NsdManager) this.context.getSystemService(Context.NSD_SERVICE);
+    }
+
+    public void setSharedUris(List<Uri> uris) {
+        this.sharedUris = uris != null ? new ArrayList<>(uris) : Collections.emptyList();
+    }
+
+    public void updateState(String name, String visibilityMode, boolean receivingMode) {
+        if (name != null && !name.trim().isEmpty()) {
+            this.deviceName = name.trim();
+        }
+        if (visibilityMode != null) {
+            this.visibility = visibilityMode;
+        }
+        this.isReceivingScreen = receivingMode;
+
+        if (running) {
+            syncAdvertisingState();
+            sendBeaconOnce();
+            emitPeers();
+            emitNetworkStatus();
+        }
+    }
+
+    public synchronized void start() {
+        if (running) return;
+        running = true;
+
+        acquireMulticastLock();
+        startUdpDiscovery();
+        startTcpServer();
+        syncAdvertisingState();
+        startNsdDiscovery();
+        startBleScanning();
+        emitNetworkStatus();
+    }
+
+    public synchronized void stop() {
+        if (!running) return;
+        running = false;
+        beaconLoopActive.set(false);
+
+        stopNsdRegistration();
+        stopNsdDiscovery();
+        stopBleAdvertising();
+        stopBleScanning();
+
+        closeQuietly(udpSocket);
+        udpSocket = null;
+        closeQuietly(tcpServer);
+        tcpServer = null;
+        closeQuietly(activeClientSocket);
+        activeClientSocket = null;
+
+        releaseMulticastLock();
+    }
+
+    public void destroy() {
+        stop();
+        executor.shutdownNow();
+    }
+
+    public void cancelTransfer() {
+        cancelRequested = true;
+        closeQuietly(activeClientSocket);
+    }
+
+    private boolean shouldAdvertise() {
+        return running && isReceivingScreen && !"off".equals(visibility);
+    }
+
+    private void syncAdvertisingState() {
+        if (shouldAdvertise()) {
+            startNsdRegistration();
+            startBleAdvertising();
+        } else {
+            stopNsdRegistration();
+            stopBleAdvertising();
+        }
+    }
+
+    private void acquireMulticastLock() {
+        try {
+            WifiManager wm = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            if (wm != null && multicastLock == null) {
+                multicastLock = wm.createMulticastLock("wavedrop-discovery");
+                multicastLock.setReferenceCounted(false);
+                multicastLock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void releaseMulticastLock() {
+        try {
+            if (multicastLock != null && multicastLock.isHeld()) {
+                multicastLock.release();
+            }
+        } catch (Exception ignored) {
+        }
+        multicastLock = null;
+    }
+
+    // ==================== UDP BROADCAST DISCOVERY ====================
+
+    private void startUdpDiscovery() {
+        if (beaconLoopActive.getAndSet(true)) return;
+
+        // Listener thread
+        executor.execute(() -> {
+            try {
+                udpSocket = new DatagramSocket(null);
+                udpSocket.setReuseAddress(true);
+                udpSocket.setBroadcast(true);
+                udpSocket.bind(new InetSocketAddress(DISCOVERY_PORT));
+                byte[] buf = new byte[2048];
+                while (running && udpSocket != null && !udpSocket.isClosed()) {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    udpSocket.receive(pkt);
+                    String text = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                    String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : null;
+                    if (senderIp == null) continue;
+                    handleBeaconJson(text, senderIp);
+                }
+            } catch (Exception ignored) {
+            }
+        });
+
+        // Sender + pruning loop
+        executor.execute(() -> {
+            while (running && beaconLoopActive.get()) {
+                if (shouldAdvertise()) {
+                    sendBeaconOnce();
+                }
+                pruneStalePeers();
+                try {
+                    Thread.sleep(1400L);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+        });
+    }
+
+    private void sendBeaconOnce() {
+        executor.execute(() -> {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("id", deviceId);
+                obj.put("name", deviceName);
+                obj.put("os", "Android");
+                obj.put("port", TRANSFER_PORT);
+                obj.put("ready", shouldAdvertise());
+                obj.put("visibility", visibility);
+                byte[] data = obj.toString().getBytes(StandardCharsets.UTF_8);
+
+                DatagramSocket s = udpSocket;
+                if (s == null || s.isClosed()) return;
+
+                // Send to global broadcast
+                sendPacket(s, data, "255.255.255.255");
+
+                // Also send to every IPv4 interface subnet broadcast (crucial on Android hotspots)
+                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    NetworkInterface nif = ifaces.nextElement();
+                    if (!nif.isUp() || nif.isLoopback()) continue;
+                    for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                        InetAddress bcast = ia.getBroadcast();
+                        if (bcast instanceof Inet4Address) {
+                            sendPacket(s, data, bcast.getHostAddress());
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void sendPacket(DatagramSocket s, byte[] data, String host) {
+        try {
+            InetAddress addr = InetAddress.getByName(host);
+            s.send(new DatagramPacket(data, data.length, addr, DISCOVERY_PORT));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleBeaconJson(String text, String senderIp) {
+        try {
+            JSONObject obj = new JSONObject(text);
+            String id = obj.optString("id", "");
+            if (id.isEmpty() || deviceId.equals(id)) return;
+            boolean ready = obj.optBoolean("ready", true);
+            if (!ready) {
+                peers.remove(id);
+                emitPeers();
+                return;
+            }
+            String name = obj.optString("name", "WaveDrop Device");
+            String os = obj.optString("os", "Android");
+            int port = obj.optInt("port", TRANSFER_PORT);
+
+            PeerRecord existing = peers.get(id);
+            boolean changed = existing == null ||
+                !existing.name.equals(name) ||
+                !senderIp.equals(existing.ip) ||
+                !"Wi-Fi".equals(existing.transport);
+
+            peers.put(id, new PeerRecord(id, name, os, senderIp, port, "Wi-Fi", true));
+            if (changed) emitPeers();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void pruneStalePeers() {
+        long now = System.currentTimeMillis();
+        boolean removed = false;
+        for (Map.Entry<String, PeerRecord> entry : peers.entrySet()) {
+            if (now - entry.getValue().lastSeenMs > PEER_TTL_MS) {
+                peers.remove(entry.getKey());
+                removed = true;
+            }
+        }
+        if (removed) emitPeers();
+    }
+
+    // ==================== ANDROID NSD (mDNS) ====================
+
+    private void startNsdRegistration() {
+        if (nsdManager == null || nsdRegistered) return;
+        try {
+            NsdServiceInfo info = new NsdServiceInfo();
+            info.setServiceName("WaveDrop-" + deviceName.replaceAll("[^A-Za-z0-9 ]", "").trim());
+            info.setServiceType(SERVICE_TYPE);
+            info.setPort(TRANSFER_PORT);
+            nsdRegListener = new NsdManager.RegistrationListener() {
+                @Override public void onServiceRegistered(NsdServiceInfo s) { nsdRegistered = true; }
+                @Override public void onRegistrationFailed(NsdServiceInfo s, int e) { nsdRegistered = false; }
+                @Override public void onServiceUnregistered(NsdServiceInfo s) { nsdRegistered = false; }
+                @Override public void onUnregistrationFailed(NsdServiceInfo s, int e) {}
+            };
+            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, nsdRegListener);
+            nsdRegistered = true;
+        } catch (Exception ignored) {
+            nsdRegistered = false;
+        }
+    }
+
+    private void stopNsdRegistration() {
+        if (nsdManager == null || !nsdRegistered || nsdRegListener == null) return;
+        try {
+            nsdManager.unregisterService(nsdRegListener);
+        } catch (Exception ignored) {
+        }
+        nsdRegistered = false;
+    }
+
+    private void startNsdDiscovery() {
+        if (nsdManager == null || nsdDiscovering) return;
+        try {
+            nsdDiscListener = new NsdManager.DiscoveryListener() {
+                @Override public void onStartDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
+                @Override public void onStopDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
+                @Override public void onDiscoveryStarted(String t) { nsdDiscovering = true; }
+                @Override public void onDiscoveryStopped(String t) { nsdDiscovering = false; }
+                @Override public void onServiceLost(NsdServiceInfo s) {}
+
+                @Override
+                public void onServiceFound(NsdServiceInfo service) {
+                    if (!service.getServiceType().contains("_wavedrop")) return;
+                    try {
+                        nsdManager.resolveService(service, new NsdManager.ResolveListener() {
+                            @Override public void onResolveFailed(NsdServiceInfo s, int e) {}
+                            @Override public void onServiceResolved(NsdServiceInfo resolved) {
+                                InetAddress host = resolved.getHost();
+                                if (host == null) return;
+                                String ip = host.getHostAddress();
+                                if (ip == null || ip.equals(getLocalIpv4())) return;
+                                String cleanName = resolved.getServiceName()
+                                    .replaceFirst("^WaveDrop-", "").trim();
+                                if (cleanName.isEmpty()) cleanName = "WaveDrop Device";
+                                String id = "nsd-" + ip;
+                                // Prefer UDP peer record if we already have one for same IP
+                                boolean hasUdpSameIp = false;
+                                for (PeerRecord p : peers.values()) {
+                                    if (ip.equals(p.ip) && !p.id.startsWith("nsd-")) {
+                                        p.lastSeenMs = System.currentTimeMillis();
+                                        hasUdpSameIp = true;
+                                        break;
+                                    }
+                                }
+                                if (!hasUdpSameIp) {
+                                    peers.put(id, new PeerRecord(id, cleanName, "Android", ip, resolved.getPort(), "Wi-Fi", true));
+                                    emitPeers();
+                                }
+                            }
+                        });
+                    } catch (Exception ignored) {
+                    }
+                }
+            };
+            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, nsdDiscListener);
+            nsdDiscovering = true;
+        } catch (Exception ignored) {
+            nsdDiscovering = false;
+        }
+    }
+
+    private void stopNsdDiscovery() {
+        if (nsdManager == null || !nsdDiscovering || nsdDiscListener == null) return;
+        try {
+            nsdManager.stopServiceDiscovery(nsdDiscListener);
+        } catch (Exception ignored) {
+        }
+        nsdDiscovering = false;
+    }
+
+    // ==================== BLUETOOTH LE PRESENCE ====================
+
+    private final AdvertiseCallback bleAdvCallback = new AdvertiseCallback() {
+        @Override public void onStartSuccess(AdvertiseSettings settingsInEffect) {
+            bleAdvertising = true;
+            emitNetworkStatus();
+        }
+        @Override public void onStartFailure(int errorCode) {
+            bleAdvertising = false;
+            emitNetworkStatus();
+        }
+    };
+
+    private final ScanCallback bleScanCallback = new ScanCallback() {
+        @Override
+        public void onScanResult(int callbackType, ScanResult result) {
+            if (result == null || result.getScanRecord() == null) return;
+            String addr = result.getDevice() != null ? result.getDevice().getAddress() : "ble";
+            byte[] svcData = result.getScanRecord().getServiceData(new ParcelUuid(BLE_SERVICE_UUID));
+            String name = "Nearby Device";
+            if (svcData != null && svcData.length > 0) {
+                name = new String(svcData, StandardCharsets.UTF_8).trim();
+            } else if (result.getScanRecord().getDeviceName() != null) {
+                name = result.getScanRecord().getDeviceName();
+            }
+            if (name.equals(deviceName)) return;
+
+            String id = "ble-" + addr;
+            // Don't duplicate if already visible on Wi-Fi with same name
+            for (PeerRecord p : peers.values()) {
+                if ("Wi-Fi".equals(p.transport) && p.name.equalsIgnoreCase(name)) {
+                    return;
+                }
+            }
+            boolean isNew = !peers.containsKey(id);
+            peers.put(id, new PeerRecord(id, name, "Android", "", TRANSFER_PORT, "Bluetooth", true));
+            if (isNew) emitPeers();
+        }
+    };
+
+    private boolean hasBleAdvertisePerm() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private boolean hasBleScanPerm() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void startBleAdvertising() {
+        if (bleAdvertising || !hasBleAdvertisePerm()) return;
+        try {
+            BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+            if (adapter == null || !adapter.isEnabled()) return;
+            bleAdvertiser = adapter.getBluetoothLeAdvertiser();
+            if (bleAdvertiser == null) return;
+
+            AdvertiseSettings settings = new AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                .setConnectable(false)
+                .build();
+
+            String shortName = deviceName.length() > 14 ? deviceName.substring(0, 14) : deviceName;
+            AdvertiseData data = new AdvertiseData.Builder()
+                .addServiceUuid(new ParcelUuid(BLE_SERVICE_UUID))
+                .build();
+            AdvertiseData scanResp = new AdvertiseData.Builder()
+                .addServiceData(new ParcelUuid(BLE_SERVICE_UUID), shortName.getBytes(StandardCharsets.UTF_8))
+                .build();
+
+            bleAdvertiser.startAdvertising(settings, data, scanResp, bleAdvCallback);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void stopBleAdvertising() {
+        if (!bleAdvertising || bleAdvertiser == null || !hasBleAdvertisePerm()) return;
+        try {
+            bleAdvertiser.stopAdvertising(bleAdvCallback);
+        } catch (Exception ignored) {
+        }
+        bleAdvertising = false;
+    }
+
+    @SuppressLint("MissingPermission")
+    private void startBleScanning() {
+        if (bleScanning || !hasBleScanPerm()) return;
+        try {
+            BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+            if (adapter == null || !adapter.isEnabled()) return;
+            bleScanner = adapter.getBluetoothLeScanner();
+            if (bleScanner == null) return;
+
+            ScanFilter filter = new ScanFilter.Builder()
+                .setServiceUuid(new ParcelUuid(BLE_SERVICE_UUID))
+                .build();
+            ScanSettings settings = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build();
+            bleScanner.startScan(Collections.singletonList(filter), settings, bleScanCallback);
+            bleScanning = true;
+        } catch (Exception ignored) {
+            bleScanning = false;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void stopBleScanning() {
+        if (!bleScanning || bleScanner == null || !hasBleScanPerm()) return;
+        try {
+            bleScanner.stopScan(bleScanCallback);
+        } catch (Exception ignored) {
+        }
+        bleScanning = false;
+    }
+
+    // ==================== TCP DIRECT TRANSFER SERVER (RECEIVE) ====================
+
+    private void startTcpServer() {
+        executor.execute(() -> {
+            try {
+                tcpServer = new ServerSocket();
+                tcpServer.setReuseAddress(true);
+                tcpServer.bind(new InetSocketAddress(TRANSFER_PORT));
+                while (running && tcpServer != null && !tcpServer.isClosed()) {
+                    Socket socket = tcpServer.accept();
+                    executor.execute(() -> handleIncomingTransfer(socket));
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void handleIncomingTransfer(Socket socket) {
+        cancelRequested = false;
+        activeClientSocket = socket;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()))) {
+
+            socket.setSoTimeout(30000);
+            String headerJson = in.readUTF();
+            JSONObject header = new JSONObject(headerJson);
+            String senderName = header.optString("senderName", "Nearby Device");
+            String senderOs = header.optString("senderOs", "Android");
+            JSONArray files = header.optJSONArray("files");
+            long totalBytes = Math.max(1L, header.optLong("totalBytes", 1L));
+            int fileCount = files != null ? files.length() : 0;
+
+            emitTransfer("receiving", "connecting", senderName, senderOs, "Wi-Fi · Direct", fileCount, 4, null, null);
+
+            long receivedTotal = 0L;
+            String firstThumb = null;
+            byte[] buffer = new byte[64 * 1024];
+
+            for (int i = 0; i < fileCount; i++) {
+                JSONObject meta = files.getJSONObject(i);
+                String name = sanitizeFileName(meta.optString("name", "WaveDrop_" + System.currentTimeMillis()));
+                String mime = meta.optString("mime", "application/octet-stream");
+                long size = meta.optLong("size", 0L);
+
+                File temp = File.createTempFile("wd_", ".part", context.getCacheDir());
+                long fileRead = 0L;
+                try (FileOutputStream fos = new FileOutputStream(temp)) {
+                    while (fileRead < size) {
+                        if (cancelRequested) throw new Exception("Cancelled");
+                        int toRead = (int) Math.min(buffer.length, size - fileRead);
+                        int n = in.read(buffer, 0, toRead);
+                        if (n < 0) throw new Exception("Connection closed early");
+                        fos.write(buffer, 0, n);
+                        fileRead += n;
+                        receivedTotal += n;
+                        int pct = (int) Math.min(99, (receivedTotal * 100L) / totalBytes);
+                        emitTransfer("receiving", "transferring", senderName, senderOs, "Wi-Fi · Direct", fileCount, pct, firstThumb, null);
+                    }
+                }
+
+                if (firstThumb == null && mime.startsWith("image/")) {
+                    firstThumb = createThumbFromFile(temp, 320);
+                }
+                saveToPublicStorage(temp, name, mime);
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+            }
+
+            out.writeUTF("{\"ok\":true}");
+            out.flush();
+            emitTransfer("receiving", "complete", senderName, senderOs, "Wi-Fi · Direct", fileCount, 100, firstThumb, null);
+        } catch (Exception e) {
+            emitTransfer("receiving", "error", "Nearby Device", "Android", "Wi-Fi · Direct", 0, 0, null,
+                cancelRequested ? "Transfer cancelled" : "Transfer interrupted");
+        } finally {
+            closeQuietly(socket);
+            if (activeClientSocket == socket) activeClientSocket = null;
+        }
+    }
+
+    private void saveToPublicStorage(File source, String fileName, String mime) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Uri collection;
+            String relPath;
+            if (mime.startsWith("image/")) {
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                relPath = Environment.DIRECTORY_PICTURES + "/WaveDrop";
+            } else if (mime.startsWith("video/")) {
+                collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                relPath = Environment.DIRECTORY_MOVIES + "/WaveDrop";
+            } else {
+                collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                relPath = Environment.DIRECTORY_DOWNLOADS + "/WaveDrop";
+            }
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+            Uri target = context.getContentResolver().insert(collection, values);
+            if (target == null) return;
+            try (InputStream is = new BufferedInputStream(new java.io.FileInputStream(source));
+                 OutputStream os = context.getContentResolver().openOutputStream(target)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = is.read(buf)) > 0) {
+                    if (os != null) os.write(buf, 0, n);
+                }
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            context.getContentResolver().update(target, done, null, null);
+        } else {
+            File dir = new File(Environment.getExternalStoragePublicDirectory(
+                mime.startsWith("image/") ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS), "WaveDrop");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            File dest = new File(dir, fileName);
+            try (InputStream is = new java.io.FileInputStream(source);
+                 OutputStream os = new FileOutputStream(dest)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+            }
+        }
+    }
+
+    // ==================== TCP DIRECT TRANSFER CLIENT (SEND) ====================
+
+    public void sendSharedToPeer(String peerId) {
+        PeerRecord peer = peers.get(peerId);
+        if (peer == null) {
+            emitTransfer("sending", "error", "Device", "Android", "Wi-Fi", 0, 0, null, "Device is no longer nearby");
+            return;
+        }
+        if (peer.ip == null || peer.ip.isEmpty()) {
+            emitTransfer("sending", "error", peer.name, peer.os, "Bluetooth", 0, 0, null,
+                "Connect both phones to the same Wi-Fi or hotspot to transfer files");
+            return;
+        }
+        final List<Uri> toSend = new ArrayList<>(sharedUris);
+        if (toSend.isEmpty()) {
+            emitTransfer("sending", "error", peer.name, peer.os, "Wi-Fi", 0, 0, null,
+                "Select photos in Gallery and share to WaveDrop first");
+            return;
+        }
+
+        cancelRequested = false;
+        executor.execute(() -> {
+            Socket socket = null;
+            try {
+                JSONArray filesArr = new JSONArray();
+                long totalBytes = 0L;
+                List<String> names = new ArrayList<>();
+                List<String> mimes = new ArrayList<>();
+                List<Long> sizes = new ArrayList<>();
+
+                for (int i = 0; i < toSend.size(); i++) {
+                    Uri u = toSend.get(i);
+                    String name = queryDisplayName(u, "Photo_" + (i + 1) + ".jpg");
+                    long size = querySize(u);
+                    String mime = context.getContentResolver().getType(u);
+                    if (mime == null) mime = "application/octet-stream";
+                    JSONObject f = new JSONObject();
+                    f.put("name", name);
+                    f.put("size", size);
+                    f.put("mime", mime);
+                    filesArr.put(f);
+                    names.add(name);
+                    mimes.add(mime);
+                    sizes.add(size);
+                    totalBytes += size;
+                }
+
+                long safeTotal = Math.max(1L, totalBytes);
+                emitTransfer("sending", "connecting", peer.name, peer.os, "Wi-Fi · Direct", toSend.size(), 2, null, null);
+
+                socket = new Socket();
+                activeClientSocket = socket;
+                socket.connect(new InetSocketAddress(peer.ip, peer.port), 6000);
+                socket.setSoTimeout(30000);
+
+                DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+                DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+
+                JSONObject header = new JSONObject();
+                header.put("senderName", deviceName);
+                header.put("senderOs", "Android");
+                header.put("totalBytes", totalBytes);
+                header.put("files", filesArr);
+                out.writeUTF(header.toString());
+                out.flush();
+
+                byte[] buf = new byte[64 * 1024];
+                long sentTotal = 0L;
+                for (int i = 0; i < toSend.size(); i++) {
+                    try (InputStream is = context.getContentResolver().openInputStream(toSend.get(i))) {
+                        if (is == null) throw new Exception("Unable to read file");
+                        long remaining = sizes.get(i);
+                        while (remaining > 0) {
+                            if (cancelRequested) throw new Exception("Cancelled");
+                            int n = is.read(buf, 0, (int) Math.min(buf.length, remaining));
+                            if (n < 0) break;
+                            out.write(buf, 0, n);
+                            sentTotal += n;
+                            remaining -= n;
+                            int pct = (int) Math.min(99, (sentTotal * 100L) / safeTotal);
+                            emitTransfer("sending", "transferring", peer.name, peer.os, "Wi-Fi · Direct", toSend.size(), pct, null, null);
+                        }
+                    }
+                }
+                out.flush();
+                in.readUTF(); // wait for receiver ACK
+                emitTransfer("sending", "complete", peer.name, peer.os, "Wi-Fi · Direct", toSend.size(), 100, null, null);
+            } catch (Exception e) {
+                emitTransfer("sending", "error", peer.name, peer.os, "Wi-Fi · Direct", toSend.size(), 0, null,
+                    cancelRequested ? "Transfer cancelled" : "Couldn't reach " + peer.name);
+            } finally {
+                closeQuietly(socket);
+                if (activeClientSocket == socket) activeClientSocket = null;
+            }
+        });
+    }
+
+    // ==================== HELPERS ====================
+
+    private String queryDisplayName(Uri uri, String fallback) {
+        try (Cursor c = context.getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0 && !c.isNull(idx)) return c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    private long querySize(Uri uri) {
+        try (Cursor c = context.getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) return c.getLong(idx);
+            }
+        } catch (Exception ignored) {}
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            if (is != null) {
+                long total = 0;
+                byte[] b = new byte[16 * 1024];
+                int n;
+                while ((n = is.read(b)) > 0) total += n;
+                return total;
+            }
+        } catch (Exception ignored) {}
+        return 0L;
+    }
+
+    private String createThumbFromFile(File f, int maxEdge) {
+        try {
+            BitmapFactory.Options b = new BitmapFactory.Options();
+            b.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), b);
+            int sample = 1;
+            int longest = Math.max(b.outWidth, b.outHeight);
+            while (longest / sample > maxEdge * 2) sample *= 2;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+            if (bmp == null) return null;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 70, out);
+            bmp.recycle();
+            return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String sanitizeFileName(String name) {
+        return name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+    }
+
+    private String getLocalIpv4() {
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress a = addrs.nextElement();
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
+                        return a.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private void emitPeers() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (PeerRecord p : peers.values()) {
+                JSONObject o = new JSONObject();
+                o.put("id", p.id);
+                o.put("name", p.name);
+                o.put("os", p.os);
+                o.put("ip", p.ip);
+                o.put("route", "Bluetooth".equals(p.transport) ? "Bluetooth nearby" : "Wi-Fi · Ready");
+                o.put("transport", p.transport);
+                o.put("trusted", false);
+                arr.put(o);
+            }
+            final String json = arr.toString();
+            mainHandler.post(() -> listener.onPeersChanged(json));
+        } catch (Exception ignored) {}
+    }
+
+    private void emitTransfer(String direction, String phase, String peerName, String peerOs,
+                              String route, int itemCount, int progress, String dataUrl, String error) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("direction", direction);
+            o.put("phase", phase);
+            o.put("peerName", peerName);
+            o.put("peerOs", peerOs);
+            o.put("route", route);
+            o.put("itemCount", itemCount);
+            o.put("progress", progress);
+            if (dataUrl != null) o.put("dataUrl", dataUrl);
+            if (error != null) o.put("error", error);
+            final String json = o.toString();
+            mainHandler.post(() -> listener.onTransferEvent(json));
+        } catch (Exception ignored) {}
+    }
+
+    public void emitNetworkStatus() {
+        try {
+            String ip = getLocalIpv4();
+            JSONObject o = new JSONObject();
+            o.put("wifiIp", ip);
+            o.put("wifiReady", !ip.isEmpty());
+            o.put("mdnsActive", nsdDiscovering || nsdRegistered);
+            o.put("bleActive", bleScanning || bleAdvertising);
+            o.put("serverReady", tcpServer != null && !tcpServer.isClosed());
+            final String json = o.toString();
+            mainHandler.post(() -> listener.onNetworkStatus(json));
+        } catch (Exception ignored) {}
+    }
+
+    private void closeQuietly(java.io.Closeable c) {
+        if (c == null) return;
+        try { c.close(); } catch (Exception ignored) {}
+    }
+}

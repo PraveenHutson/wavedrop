@@ -1,36 +1,51 @@
 package com.wavedrop.app;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-public class MainActivity extends BridgeActivity {
+public class MainActivity extends BridgeActivity implements WaveDropEngine.EventListener {
+
+    private static final int PERM_REQUEST_CODE = 4545;
 
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private WaveDropEngine engine;
     private volatile String pendingShareJson = null;
+    private boolean jsBridgeAttached = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+
+        engine = new WaveDropEngine(this, this);
+        attachJsBridge();
+        requestDiscoveryPermissions();
         handleShareIntent(getIntent());
     }
 
@@ -44,8 +59,56 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        attachJsBridge();
+        if (engine != null) engine.start();
         if (pendingShareJson != null) {
-            scheduleDispatch(pendingShareJson);
+            scheduleShareDispatch(pendingShareJson);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        if (engine != null) engine.stop();
+        super.onPause();
+    }
+
+    private void attachJsBridge() {
+        if (jsBridgeAttached || bridge == null) return;
+        WebView wv = bridge.getWebView();
+        if (wv == null) return;
+        wv.addJavascriptInterface(new NativeBridge(), "WaveDropNative");
+        jsBridgeAttached = true;
+    }
+
+    private void requestDiscoveryPermissions() {
+        List<String> needed = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            addIfMissing(needed, Manifest.permission.NEARBY_WIFI_DEVICES);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            addIfMissing(needed, Manifest.permission.BLUETOOTH_SCAN);
+            addIfMissing(needed, Manifest.permission.BLUETOOTH_ADVERTISE);
+            addIfMissing(needed, Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
+            addIfMissing(needed, Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        if (!needed.isEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), PERM_REQUEST_CODE);
+        }
+    }
+
+    private void addIfMissing(List<String> list, String perm) {
+        if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+            list.add(perm);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERM_REQUEST_CODE && engine != null) {
+            engine.stop();
+            engine.start();
         }
     }
 
@@ -64,20 +127,20 @@ public class MainActivity extends BridgeActivity {
             ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (list != null) uris.addAll(list);
         }
-
         if (uris.isEmpty()) return;
+
+        // Keep real URIs in the native engine so TCP transfer sends actual full-resolution files!
+        if (engine != null) engine.setSharedUris(uris);
 
         shareExecutor.execute(() -> {
             JSONArray payload = new JSONArray();
-            int limit = Math.min(uris.size(), 20);
+            int limit = Math.min(uris.size(), 25);
             for (int i = 0; i < limit; i++) {
-                Uri uri = uris.get(i);
-                JSONObject item = buildSharedItem(uri, i + 1);
-                payload.put(item);
+                payload.put(buildSharedItem(uris.get(i), i + 1));
             }
             String json = payload.toString();
             pendingShareJson = json;
-            mainHandler.post(() -> scheduleDispatch(json));
+            mainHandler.post(() -> scheduleShareDispatch(json));
         });
     }
 
@@ -90,15 +153,12 @@ public class MainActivity extends BridgeActivity {
             if (cursor != null && cursor.moveToFirst()) {
                 int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
-                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                    name = cursor.getString(nameIdx);
-                }
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx);
                 if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
                     sizeMb = cursor.getLong(sizeIdx) / (1024.0 * 1024.0);
                 }
             }
-        } catch (Exception ignored) {
-        }
+        } catch (Exception ignored) {}
 
         String mime = getContentResolver().getType(uri);
         String dataUrl = null;
@@ -110,8 +170,7 @@ public class MainActivity extends BridgeActivity {
             obj.put("name", name);
             obj.put("sizeMb", Math.round(sizeMb * 10.0) / 10.0);
             if (dataUrl != null) obj.put("dataUrl", dataUrl);
-        } catch (Exception ignored) {
-        }
+        } catch (Exception ignored) {}
         return obj;
     }
 
@@ -122,12 +181,9 @@ public class MainActivity extends BridgeActivity {
             try (InputStream is = getContentResolver().openInputStream(uri)) {
                 BitmapFactory.decodeStream(is, null, bounds);
             }
-
             int sample = 1;
             int longest = Math.max(bounds.outWidth, bounds.outHeight);
-            while (longest / sample > maxEdge * 2) {
-                sample *= 2;
-            }
+            while (longest / sample > maxEdge * 2) sample *= 2;
 
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
@@ -150,7 +206,6 @@ public class MainActivity extends BridgeActivity {
                 bitmap.recycle();
                 bitmap = scaled;
             }
-
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             bitmap.compress(Bitmap.CompressFormat.JPEG, 74, out);
             bitmap.recycle();
@@ -160,26 +215,72 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void scheduleDispatch(final String json) {
+    private void scheduleShareDispatch(final String json) {
         long[] delays = { 120L, 650L, 1400L };
         for (long delay : delays) {
-            mainHandler.postDelayed(() -> dispatchToWebView(json), delay);
+            mainHandler.postDelayed(() -> dispatchEvent("wavedrop:shared-media", json, true), delay);
         }
     }
 
-    private void dispatchToWebView(String json) {
+    private void dispatchEvent(String eventName, String jsonPayload, boolean storeGlobal) {
         if (bridge == null) return;
         WebView webView = bridge.getWebView();
         if (webView == null) return;
-        String js =
-            "window.__WAVEDROP_SHARED__ = " + json + ";" +
-            "window.dispatchEvent(new CustomEvent('wavedrop:shared-media', { detail: " + json + " }));";
+        String prefix = storeGlobal ? ("window.__WAVEDROP_SHARED__ = " + jsonPayload + ";") : "";
+        String js = prefix + "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + jsonPayload + " }));";
         webView.evaluateJavascript(js, null);
-        pendingShareJson = null;
+        if (storeGlobal) pendingShareJson = null;
+    }
+
+    // ==================== WaveDropEngine.EventListener ====================
+
+    @Override
+    public void onPeersChanged(String peersJson) {
+        dispatchEvent("wavedrop:peers", peersJson, false);
+    }
+
+    @Override
+    public void onTransferEvent(String eventJson) {
+        dispatchEvent("wavedrop:transfer", eventJson, false);
+    }
+
+    @Override
+    public void onNetworkStatus(String statusJson) {
+        dispatchEvent("wavedrop:network", statusJson, false);
+    }
+
+    // ==================== JS Interface ====================
+
+    public class NativeBridge {
+        @JavascriptInterface
+        public void setState(String name, String visibility, boolean isReceiving) {
+            if (engine != null) engine.updateState(name, visibility, isReceiving);
+        }
+
+        @JavascriptInterface
+        public void sendToPeer(String peerId) {
+            if (engine != null) engine.sendSharedToPeer(peerId);
+        }
+
+        @JavascriptInterface
+        public void cancelTransfer() {
+            if (engine != null) engine.cancelTransfer();
+        }
+
+        @JavascriptInterface
+        public void requestPermissions() {
+            mainHandler.post(MainActivity.this::requestDiscoveryPermissions);
+        }
+
+        @JavascriptInterface
+        public void refreshNetwork() {
+            if (engine != null) engine.emitNetworkStatus();
+        }
     }
 
     @Override
     public void onDestroy() {
+        if (engine != null) engine.destroy();
         shareExecutor.shutdownNow();
         super.onDestroy();
     }

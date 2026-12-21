@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
-import { ArrowDownToLine, ArrowUpFromLine, Images, QrCode, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, QrCode, X } from 'lucide-react'
 import {
   GALLERY_PHOTOS,
   INITIAL_PEERS,
   type AppMode,
   type GalleryPhoto,
   type MenuPanel,
+  type OSType,
   type PeerDevice,
   type VisibilityMode,
 } from './data'
@@ -15,18 +16,70 @@ import { TopBar } from './components/TopBar'
 import { GalleryView, WaveDropGlyph } from './components/GalleryView'
 import { SendView } from './components/SendView'
 import { TransferCard } from './components/TransferCard'
-import { SettingsSheet } from './components/SettingsSheet'
+import { SettingsSheet, type NetworkStatus } from './components/SettingsSheet'
 
 interface ActiveTransfer {
   direction: 'sending' | 'receiving'
-  phase: 'connecting' | 'transferring' | 'complete'
+  phase: 'connecting' | 'transferring' | 'complete' | 'error'
   peer: PeerDevice
   progress: number
   sasCode: string
+  itemCount?: number
+  previewDataUrl?: string
+  errorMessage?: string
 }
+
+interface WaveDropNativeApi {
+  setState: (name: string, visibility: string, isReceiving: boolean) => void
+  sendToPeer: (peerId: string) => void
+  cancelTransfer: () => void
+  requestPermissions: () => void
+  refreshNetwork: () => void
+}
+
+interface NativePeerPayload {
+  id: string
+  name: string
+  os: OSType
+  ip?: string
+  route: string
+  transport?: string
+  trusted?: boolean
+}
+
+interface NativeTransferPayload {
+  direction: 'sending' | 'receiving'
+  phase: 'connecting' | 'transferring' | 'complete' | 'error'
+  peerName: string
+  peerOs: OSType
+  route: string
+  itemCount: number
+  progress: number
+  dataUrl?: string
+  error?: string
+}
+
+function getNativeBridge(): WaveDropNativeApi | null {
+  const win = window as unknown as { WaveDropNative?: WaveDropNativeApi }
+  return win.WaveDropNative ?? null
+}
+
+function makeInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
+  return name.slice(0, 2).toUpperCase() || 'WD'
+}
+
+const PEER_GRADIENTS = [
+  'linear-gradient(135deg, #3B82F6 0%, #22D3EE 100%)',
+  'linear-gradient(135deg, #6366F1 0%, #8B5CF6 100%)',
+  'linear-gradient(135deg, #0EA5E9 0%, #10B981 100%)',
+  'linear-gradient(135deg, #0284C7 0%, #2563EB 100%)',
+]
 
 export default function App() {
   const osReduceMotion = useReducedMotion() ?? false
+  const isNativeAndroid = getNativeBridge() !== null
 
   const [mode, setMode] = useState<AppMode>('receive')
   const [darkMode, setDarkMode] = useState(false)
@@ -34,10 +87,13 @@ export default function App() {
   const [deviceName, setDeviceName] = useState("Praveen's Phone")
   const [visibility, setVisibility] = useState<VisibilityMode>('everyone')
   const [autoRevert, setAutoRevert] = useState(true)
-  const [peers, setPeers] = useState<PeerDevice[]>(INITIAL_PEERS)
+  const [peers, setPeers] = useState<PeerDevice[]>(isNativeAndroid ? [] : INITIAL_PEERS)
+  const [networkStatus, setNetworkStatus] = useState<NetworkStatus | null>(null)
 
   const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>(GALLERY_PHOTOS)
-  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>(['ph-1', 'ph-2', 'ph-3'])
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>(
+    isNativeAndroid ? [] : ['ph-1', 'ph-2', 'ph-3']
+  )
   const [shareSheetOpen, setShareSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [activePanel, setActivePanel] = useState<MenuPanel>(null)
@@ -50,7 +106,83 @@ export default function App() {
   const reduceMotion = osReduceMotion || manualReduceMotion
   const selectedPhotos = galleryPhotos.filter((p) => selectedPhotoIds.includes(p.id))
 
-  // Accept real shared photos/files coming from Android Gallery Share Sheet (Capacitor MainActivity)
+  // Toggle dark class on root for CSS custom properties
+  useEffect(() => {
+    document.documentElement.classList.toggle('theme-dark', darkMode)
+  }, [darkMode])
+
+  // Sync device identity + Receive state to native Android discovery engine
+  useEffect(() => {
+    const bridge = getNativeBridge()
+    if (!bridge) return
+    bridge.setState(deviceName, visibility, mode === 'receive')
+  }, [deviceName, visibility, mode])
+
+  // Subscribe to real native Android discovery, transfer, and network events
+  useEffect(() => {
+    const onPeers = (ev: Event) => {
+      const list = (ev as CustomEvent<NativePeerPayload[]>).detail
+      if (!Array.isArray(list)) return
+      setPeers(
+        list.map((p, idx) => ({
+          id: p.id,
+          name: p.name,
+          shortName: p.name.split(' ')[0] || p.name,
+          os: p.os || 'Android',
+          trusted: !!p.trusted,
+          route: p.route || 'Wi-Fi · Ready',
+          initials: makeInitials(p.name),
+          gradient: PEER_GRADIENTS[idx % PEER_GRADIENTS.length],
+          autoAccept: false,
+        }))
+      )
+    }
+
+    const onTransfer = (ev: Event) => {
+      const payload = (ev as CustomEvent<NativeTransferPayload>).detail
+      if (!payload) return
+      if (payload.phase === 'connecting') {
+        setPulseKey((k) => k + 1)
+      }
+      setConnectingPeerId(null)
+      setTransfer({
+        direction: payload.direction,
+        phase: payload.phase,
+        peer: {
+          id: payload.peerName,
+          name: payload.peerName,
+          shortName: payload.peerName.split(' ')[0] || payload.peerName,
+          os: payload.peerOs || 'Android',
+          trusted: true,
+          route: payload.route || 'Wi-Fi · Direct',
+          initials: makeInitials(payload.peerName),
+          gradient: PEER_GRADIENTS[0],
+          autoAccept: true,
+        },
+        progress: payload.progress,
+        sasCode: '',
+        itemCount: payload.itemCount,
+        previewDataUrl: payload.dataUrl,
+        errorMessage: payload.error,
+      })
+    }
+
+    const onNetwork = (ev: Event) => {
+      const status = (ev as CustomEvent<NetworkStatus>).detail
+      if (status) setNetworkStatus(status)
+    }
+
+    window.addEventListener('wavedrop:peers', onPeers)
+    window.addEventListener('wavedrop:transfer', onTransfer)
+    window.addEventListener('wavedrop:network', onNetwork)
+    return () => {
+      window.removeEventListener('wavedrop:peers', onPeers)
+      window.removeEventListener('wavedrop:transfer', onTransfer)
+      window.removeEventListener('wavedrop:network', onNetwork)
+    }
+  }, [])
+
+  // Accept real shared photos/files coming from Android Gallery Share Sheet
   useEffect(() => {
     const applyShared = (items: Array<{ name?: string; sizeMb?: number; dataUrl?: string }>) => {
       if (!Array.isArray(items) || items.length === 0) return
@@ -88,14 +220,9 @@ export default function App() {
     return () => window.removeEventListener('wavedrop:shared-media', handler)
   }, [])
 
-  // Toggle dark class on root for CSS custom properties
+  // Simulated transfer loop ONLY when running in desktop browser preview
   useEffect(() => {
-    document.documentElement.classList.toggle('theme-dark', darkMode)
-  }, [darkMode])
-
-  // Drive connecting -> transferring -> complete animation cleanly
-  useEffect(() => {
-    if (!transfer) return
+    if (isNativeAndroid || !transfer) return
 
     if (transfer.phase === 'connecting') {
       const t = window.setTimeout(() => {
@@ -119,14 +246,21 @@ export default function App() {
       }, 220)
       return () => window.clearInterval(interval)
     }
-  }, [transfer?.phase])
+  }, [isNativeAndroid, transfer?.phase])
 
   const startTransfer = (peer: PeerDevice, direction: 'sending' | 'receiving') => {
     setMenuOpen(false)
     setShareSheetOpen(false)
-    setConnectingPeerId(peer.id)
     setPulseKey((k) => k + 1)
 
+    const bridge = getNativeBridge()
+    if (bridge && direction === 'sending') {
+      setConnectingPeerId(peer.id)
+      bridge.sendToPeer(peer.id)
+      return
+    }
+
+    setConnectingPeerId(peer.id)
     const sas = String(Math.floor(1000 + Math.random() * 9000))
       .split('')
       .join(' ')
@@ -144,6 +278,14 @@ export default function App() {
       },
       direction === 'sending' ? 240 : 0
     )
+  }
+
+  const cancelOrCloseTransfer = () => {
+    const bridge = getNativeBridge()
+    if (bridge && transfer && (transfer.phase === 'connecting' || transfer.phase === 'transferring')) {
+      bridge.cancelTransfer()
+    }
+    setTransfer(null)
   }
 
   const togglePhoto = (id: string) => {
@@ -167,6 +309,19 @@ export default function App() {
       : visibility === 'trusted'
         ? 'Only your trusted devices can find this phone'
         : 'Discovery is off. Switch visibility on in the menu'
+
+  const activePreviewPhoto: GalleryPhoto = transfer?.previewDataUrl
+    ? {
+        id: 'incoming-preview',
+        title: 'Incoming photo',
+        sizeMb: 0,
+        date: 'Today',
+        gradient: 'linear-gradient(135deg, #1E3A8A 0%, #3B6BFF 100%)',
+        accent: '#60A5FA',
+        motif: 'alpine',
+        dataUrl: transfer.previewDataUrl,
+      }
+    : (selectedPhotos[0] ?? galleryPhotos[0] ?? GALLERY_PHOTOS[0])
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center sm:px-4 sm:py-4 sm:gap-4 p-0">
@@ -218,7 +373,7 @@ export default function App() {
           type="button"
           onClick={() => {
             setMode('receive')
-            startTransfer(peers[0], 'receiving')
+            startTransfer(peers[0] ?? INITIAL_PEERS[0], 'receiving')
           }}
           className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer transition-colors hover:bg-[var(--surface-soft)]"
           style={{
@@ -253,7 +408,7 @@ export default function App() {
           hidden={mode === 'gallery' && !transfer}
         />
 
-        {/* Top bar with vertical three-dot menu (only inside WaveDrop views) */}
+        {/* Top bar with vertical three-dot menu */}
         {mode !== 'gallery' || transfer ? (
           <TopBar
             deviceName={deviceName}
@@ -262,7 +417,10 @@ export default function App() {
             menuOpen={menuOpen}
             onToggleMenu={() => setMenuOpen((o) => !o)}
             onCloseMenu={() => setMenuOpen(false)}
-            onOpenPanel={(panel) => setActivePanel(panel)}
+            onOpenPanel={(panel) => {
+              if (panel === 'network') getNativeBridge()?.refreshNetwork()
+              setActivePanel(panel)
+            }}
             onToggleDarkMode={() => setDarkMode((d) => !d)}
           />
         ) : null}
@@ -276,12 +434,13 @@ export default function App() {
                 direction={transfer.direction}
                 phase={transfer.phase}
                 peer={transfer.peer}
-                photo={selectedPhotos[0] ?? galleryPhotos[0] ?? GALLERY_PHOTOS[0]}
-                itemCount={Math.max(selectedPhotos.length, 1)}
+                photo={activePreviewPhoto}
+                itemCount={transfer.itemCount ?? Math.max(selectedPhotos.length, 1)}
                 progress={transfer.progress}
                 sasCode={transfer.sasCode}
+                errorMessage={transfer.errorMessage}
                 reduceMotion={reduceMotion}
-                onCancel={() => setTransfer(null)}
+                onCancel={cancelOrCloseTransfer}
               />
             ) : mode === 'gallery' ? (
               <motion.div
@@ -324,20 +483,6 @@ export default function App() {
                 >
                   {visibilitySubtitle}
                 </p>
-
-                <button
-                  type="button"
-                  onClick={() => setMode('gallery')}
-                  className="mt-8 inline-flex items-center gap-2 px-4 py-2 rounded-full text-[12.5px] font-semibold border cursor-pointer backdrop-blur-md transition-colors hover:bg-[var(--surface-soft)]"
-                  style={{
-                    background: 'var(--surface)',
-                    borderColor: 'var(--line)',
-                    color: 'var(--ink)',
-                  }}
-                >
-                  <Images className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-                  <span>Try Gallery Share</span>
-                </button>
               </motion.section>
             ) : (
               <motion.section
@@ -352,6 +497,7 @@ export default function App() {
                   selectedPhotos={selectedPhotos}
                   peers={peers}
                   connectingPeerId={connectingPeerId}
+                  isNativeAndroid={isNativeAndroid}
                   onSelectPeer={(peer) => startTransfer(peer, 'sending')}
                   onEditSelection={() => setMode('gallery')}
                   onOpenQr={() => setQrOpen(true)}
@@ -361,7 +507,7 @@ export default function App() {
           </AnimatePresence>
         </div>
 
-        {/* Floating Dual Pill Toggle: [ Receive | Send ] (No History tab!) */}
+        {/* Floating Dual Pill Toggle: [ Receive | Send ] */}
         {mode !== 'gallery' && (
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-20">
             <div
@@ -415,7 +561,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Settings / Trusted Devices / Network Sheet from top-right vertical three-dot menu */}
+        {/* Settings / Trusted Devices / Network Sheet */}
         <SettingsSheet
           panel={activePanel}
           deviceName={deviceName}
@@ -424,6 +570,7 @@ export default function App() {
           darkMode={darkMode}
           reduceMotion={reduceMotion}
           peers={peers}
+          networkStatus={networkStatus}
           onClose={() => setActivePanel(null)}
           onChangeDeviceName={setDeviceName}
           onChangeVisibility={setVisibility}
@@ -483,7 +630,9 @@ export default function App() {
                   <QrCode className="w-32 h-32 text-slate-900" strokeWidth={1.6} />
                 </div>
                 <p className="text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
-                  Scan from Android, iPhone, macOS, or Windows when Wi-Fi blocks discovery.
+                  {networkStatus?.wifiIp
+                    ? `Local Wi-Fi IP: ${networkStatus.wifiIp}`
+                    : 'Scan from Android, iPhone, macOS, or Windows when Wi-Fi blocks discovery.'}
                 </p>
               </motion.div>
             </>
