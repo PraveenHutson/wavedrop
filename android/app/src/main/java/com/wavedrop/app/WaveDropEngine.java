@@ -66,8 +66,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Native local Wi-Fi (UDP probe/beacon + mDNS NsdManager) + BLE presence engine,
- * real QR/IP direct pairing, and direct TCP binary file transfer for WaveDrop Android.
+ * Thread-safe local Wi-Fi (UDP probe/beacon + mDNS NsdManager) + BLE presence engine,
+ * QR/IP direct pairing, and direct TCP binary file transfer for WaveDrop Android.
+ * All network/radio calls execute strictly off the Android UI thread.
  */
 public class WaveDropEngine {
 
@@ -90,7 +91,7 @@ public class WaveDropEngine {
         public String os;
         public String ip;
         public int port;
-        public String transport; // "Wi-Fi", "Bluetooth", or "QR"
+        public String transport;
         public boolean pinned;
         public long lastSeenMs;
 
@@ -113,12 +114,15 @@ public class WaveDropEngine {
     private final ConcurrentHashMap<String, PeerRecord> peers = new ConcurrentHashMap<>();
     private final String deviceId;
 
-    private volatile String deviceName = Build.MODEL != null && !Build.MODEL.trim().isEmpty()
-        ? Build.MODEL.trim() : "Android Phone";
-    private volatile String visibility = "everyone"; // everyone | trusted | off
-    private volatile boolean isReceivingScreen = true;
+    private volatile String deviceName;
+    private volatile String visibility = "everyone";
+    private volatile boolean isReceivingScreen = false;
     private volatile boolean running = false;
+    private volatile boolean destroyed = false;
     private volatile boolean cancelRequested = false;
+    private volatile String lastStatusJson = "{}";
+    private volatile boolean lastShouldAdvertise = false;
+    private volatile String lastAdvertisedName = "";
 
     private WifiManager.MulticastLock multicastLock;
     private DatagramSocket udpSocket;
@@ -127,26 +131,45 @@ public class WaveDropEngine {
     private NsdManager nsdManager;
     private NsdManager.RegistrationListener nsdRegListener;
     private NsdManager.DiscoveryListener nsdDiscListener;
-    private boolean nsdRegistered = false;
-    private boolean nsdDiscovering = false;
+    private volatile boolean nsdRegistered = false;
+    private volatile boolean nsdDiscovering = false;
 
     private BluetoothLeAdvertiser bleAdvertiser;
     private BluetoothLeScanner bleScanner;
-    private boolean bleAdvertising = false;
-    private boolean bleScanning = false;
+    private volatile boolean bleAdvertising = false;
+    private volatile boolean bleScanning = false;
 
     private final AtomicBoolean beaconLoopActive = new AtomicBoolean(false);
-    private List<Uri> sharedUris = Collections.emptyList();
+    private volatile List<Uri> sharedUris = Collections.emptyList();
 
     public WaveDropEngine(Context context, EventListener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
         this.deviceId = "wd-" + UUID.randomUUID().toString().substring(0, 8);
+        this.deviceName = getModelName();
         this.nsdManager = (NsdManager) this.context.getSystemService(Context.NSD_SERVICE);
+        // Prime cached status off the UI thread
+        try {
+            JSONObject init = new JSONObject();
+            init.put("modelName", this.deviceName);
+            init.put("wifiIp", "");
+            init.put("wifiEnabled", false);
+            init.put("wifiReady", false);
+            init.put("btEnabled", false);
+            init.put("mdnsActive", false);
+            init.put("bleActive", false);
+            init.put("serverReady", false);
+            init.put("connectUrl", "");
+            lastStatusJson = init.toString();
+        } catch (Exception ignored) {}
     }
 
     public String getModelName() {
         return Build.MODEL != null && !Build.MODEL.trim().isEmpty() ? Build.MODEL.trim() : "My Phone";
+    }
+
+    public String getCachedStatusJson() {
+        return lastStatusJson;
     }
 
     public void setSharedUris(List<Uri> uris) {
@@ -154,30 +177,43 @@ public class WaveDropEngine {
     }
 
     public void updateState(String name, String visibilityMode, boolean receivingMode) {
-        if (name != null && !name.trim().isEmpty()) {
-            this.deviceName = name.trim();
-        }
-        if (visibilityMode != null) {
-            this.visibility = visibilityMode;
-        }
+        if (destroyed) return;
+        final String nextName = (name != null && !name.trim().isEmpty()) ? name.trim() : this.deviceName;
+        final String nextVis = visibilityMode != null ? visibilityMode : this.visibility;
+        final boolean nameChanged = !nextName.equals(this.deviceName);
+        final boolean modeChanged = nextVis != null && (!nextVis.equals(this.visibility) || receivingMode != this.isReceivingScreen);
+
+        this.deviceName = nextName;
+        this.visibility = nextVis;
         this.isReceivingScreen = receivingMode;
 
-        if (running) {
-            syncAdvertisingState();
-            if (shouldAdvertise()) {
+        if (!running || (!nameChanged && !modeChanged)) return;
+
+        safeExec(() -> {
+            boolean adv = shouldAdvertise();
+            if (adv != lastShouldAdvertise || (adv && !nextName.equals(lastAdvertisedName))) {
+                lastShouldAdvertise = adv;
+                lastAdvertisedName = nextName;
+                syncAdvertisingState();
+            }
+            if (adv) {
                 sendBeaconOnce();
-            } else {
+            } else if (!"off".equals(visibility)) {
                 sendProbeOnce();
             }
-            emitPeers();
-            emitNetworkStatus();
-        }
+            emitNetworkStatusAsync();
+        });
     }
 
-    public synchronized void start() {
+    public void startAsync() {
+        if (destroyed) return;
+        safeExec(this::startInternal);
+    }
+
+    private synchronized void startInternal() {
+        if (destroyed) return;
         if (running) {
-            emitNetworkStatus();
-            emitPeers();
+            emitNetworkStatusNow();
             return;
         }
         running = true;
@@ -185,17 +221,23 @@ public class WaveDropEngine {
         acquireMulticastLock();
         startUdpDiscovery();
         startTcpServer();
+        lastShouldAdvertise = shouldAdvertise();
+        lastAdvertisedName = deviceName;
         syncAdvertisingState();
         startNsdDiscovery();
         startBleScanning();
-        sendProbeOnce();
-        emitNetworkStatus();
+        emitNetworkStatusNow();
     }
 
-    public synchronized void stop() {
+    public void stopAsync() {
+        safeExec(this::stopInternal);
+    }
+
+    private synchronized void stopInternal() {
         if (!running) return;
         running = false;
         beaconLoopActive.set(false);
+        lastShouldAdvertise = false;
 
         stopNsdRegistration();
         stopNsdDiscovery();
@@ -213,28 +255,30 @@ public class WaveDropEngine {
     }
 
     public void rescan() {
-        if (!running) {
-            start();
-            return;
-        }
-        stopNsdDiscovery();
-        stopBleScanning();
-        startNsdDiscovery();
-        startBleScanning();
-        sendProbeOnce();
-        if (shouldAdvertise()) sendBeaconOnce();
-        emitPeers();
-        emitNetworkStatus();
+        if (destroyed) return;
+        safeExec(() -> {
+            if (!running) {
+                startInternal();
+                return;
+            }
+            sendProbeOnce();
+            if (shouldAdvertise()) sendBeaconOnce();
+            if (!nsdDiscovering) startNsdDiscovery();
+            if (!bleScanning) startBleScanning();
+            emitPeers();
+            emitNetworkStatusNow();
+        });
     }
 
     public void destroy() {
-        stop();
+        destroyed = true;
+        stopInternal();
         executor.shutdownNow();
     }
 
     public void cancelTransfer() {
         cancelRequested = true;
-        closeQuietly(activeClientSocket);
+        safeExec(() -> closeQuietly(activeClientSocket));
     }
 
     public String addPeerFromLinkOrIp(String raw) {
@@ -270,13 +314,22 @@ public class WaveDropEngine {
         return id;
     }
 
+    private void safeExec(Runnable task) {
+        if (destroyed || executor.isShutdown()) return;
+        try {
+            executor.execute(task);
+        } catch (Exception ignored) {}
+    }
+
     private boolean shouldAdvertise() {
         return running && isReceivingScreen && !"off".equals(visibility);
     }
 
     private void syncAdvertisingState() {
         if (shouldAdvertise()) {
+            stopNsdRegistration();
             startNsdRegistration();
+            stopBleAdvertising();
             startBleAdvertising();
         } else {
             stopNsdRegistration();
@@ -309,12 +362,13 @@ public class WaveDropEngine {
     private void startUdpDiscovery() {
         if (beaconLoopActive.getAndSet(true)) return;
 
-        executor.execute(() -> {
+        safeExec(() -> {
             try {
                 udpSocket = new DatagramSocket(null);
                 udpSocket.setReuseAddress(true);
                 udpSocket.setBroadcast(true);
                 udpSocket.bind(new InetSocketAddress(DISCOVERY_PORT));
+                sendProbeOnce();
                 byte[] buf = new byte[2048];
                 while (running && udpSocket != null && !udpSocket.isClosed()) {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
@@ -327,25 +381,26 @@ public class WaveDropEngine {
             } catch (Exception ignored) {}
         });
 
-        executor.execute(() -> {
+        safeExec(() -> {
             while (running && beaconLoopActive.get()) {
+                try {
+                    Thread.sleep(2000L);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                if (!running) break;
                 if (shouldAdvertise()) {
                     sendBeaconOnce();
                 } else if (!"off".equals(visibility)) {
                     sendProbeOnce();
                 }
                 pruneStalePeers();
-                try {
-                    Thread.sleep(1500L);
-                } catch (InterruptedException e) {
-                    break;
-                }
             }
         });
     }
 
     private void sendBeaconOnce() {
-        executor.execute(() -> {
+        safeExec(() -> {
             try {
                 JSONObject obj = new JSONObject();
                 obj.put("type", "beacon");
@@ -360,7 +415,7 @@ public class WaveDropEngine {
     }
 
     private void sendProbeOnce() {
-        executor.execute(() -> {
+        safeExec(() -> {
             try {
                 JSONObject obj = new JSONObject();
                 obj.put("type", "probe");
@@ -405,7 +460,6 @@ public class WaveDropEngine {
             String type = obj.optString("type", "beacon");
             if ("probe".equals(type)) {
                 if (shouldAdvertise()) {
-                    // Immediate direct unicast reply so sender discovers us in <100ms!
                     JSONObject reply = new JSONObject();
                     reply.put("type", "beacon");
                     reply.put("id", deviceId);
@@ -423,8 +477,7 @@ public class WaveDropEngine {
 
             boolean ready = obj.optBoolean("ready", true);
             if (!ready) {
-                peers.remove(id);
-                emitPeers();
+                if (peers.remove(id) != null) emitPeers();
                 return;
             }
             String name = obj.optString("name", "WaveDrop Device");
@@ -463,27 +516,32 @@ public class WaveDropEngine {
             info.setServiceName("WaveDrop-" + safeName);
             info.setServiceType(SERVICE_TYPE);
             info.setPort(TRANSFER_PORT);
-            nsdRegListener = new NsdManager.RegistrationListener() {
+            final NsdManager.RegistrationListener regListener = new NsdManager.RegistrationListener() {
                 @Override public void onServiceRegistered(NsdServiceInfo s) { nsdRegistered = true; }
                 @Override public void onRegistrationFailed(NsdServiceInfo s, int e) { nsdRegistered = false; }
                 @Override public void onServiceUnregistered(NsdServiceInfo s) { nsdRegistered = false; }
                 @Override public void onUnregistrationFailed(NsdServiceInfo s, int e) {}
             };
-            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, nsdRegListener);
-            nsdRegistered = true;
+            nsdRegListener = regListener;
+            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, regListener);
         } catch (Exception ignored) { nsdRegistered = false; }
     }
 
     private void stopNsdRegistration() {
-        if (nsdManager == null || !nsdRegistered || nsdRegListener == null) return;
-        try { nsdManager.unregisterService(nsdRegListener); } catch (Exception ignored) {}
+        NsdManager.RegistrationListener l = nsdRegListener;
+        nsdRegListener = null;
+        if (nsdManager == null || l == null) {
+            nsdRegistered = false;
+            return;
+        }
+        try { nsdManager.unregisterService(l); } catch (Exception ignored) {}
         nsdRegistered = false;
     }
 
     private void startNsdDiscovery() {
         if (nsdManager == null || nsdDiscovering) return;
         try {
-            nsdDiscListener = new NsdManager.DiscoveryListener() {
+            final NsdManager.DiscoveryListener discListener = new NsdManager.DiscoveryListener() {
                 @Override public void onStartDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
                 @Override public void onStopDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
                 @Override public void onDiscoveryStarted(String t) { nsdDiscovering = true; }
@@ -492,7 +550,7 @@ public class WaveDropEngine {
 
                 @Override
                 public void onServiceFound(NsdServiceInfo service) {
-                    if (!service.getServiceType().contains("_wavedrop")) return;
+                    if (service.getServiceType() == null || !service.getServiceType().contains("_wavedrop")) return;
                     try {
                         nsdManager.resolveService(service, new NsdManager.ResolveListener() {
                             @Override public void onResolveFailed(NsdServiceInfo s, int e) {}
@@ -518,14 +576,19 @@ public class WaveDropEngine {
                     } catch (Exception ignored) {}
                 }
             };
-            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, nsdDiscListener);
-            nsdDiscovering = true;
+            nsdDiscListener = discListener;
+            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discListener);
         } catch (Exception ignored) { nsdDiscovering = false; }
     }
 
     private void stopNsdDiscovery() {
-        if (nsdManager == null || !nsdDiscovering || nsdDiscListener == null) return;
-        try { nsdManager.stopServiceDiscovery(nsdDiscListener); } catch (Exception ignored) {}
+        NsdManager.DiscoveryListener l = nsdDiscListener;
+        nsdDiscListener = null;
+        if (nsdManager == null || l == null) {
+            nsdDiscovering = false;
+            return;
+        }
+        try { nsdManager.stopServiceDiscovery(l); } catch (Exception ignored) {}
         nsdDiscovering = false;
     }
 
@@ -534,11 +597,11 @@ public class WaveDropEngine {
     private final AdvertiseCallback bleAdvCallback = new AdvertiseCallback() {
         @Override public void onStartSuccess(AdvertiseSettings settingsInEffect) {
             bleAdvertising = true;
-            emitNetworkStatus();
+            emitNetworkStatusAsync();
         }
         @Override public void onStartFailure(int errorCode) {
             bleAdvertising = false;
-            emitNetworkStatus();
+            emitNetworkStatusAsync();
         }
     };
 
@@ -569,19 +632,15 @@ public class WaveDropEngine {
         try {
             WifiManager wm = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
             return wm != null && wm.isWifiEnabled();
-        } catch (Exception e) {
-            return false;
-        }
+        } catch (Exception e) { return false; }
     }
 
     private boolean isBluetoothEnabled() {
         try {
             BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
             BluetoothAdapter a = bm != null ? bm.getAdapter() : null;
-            return a != null && a.isEnabled();
-        } catch (Exception e) {
-            return false;
-        }
+            return a != null && a.getState() == BluetoothAdapter.STATE_ON;
+        } catch (Exception e) { return false; }
     }
 
     private boolean hasBleAdvertisePerm() {
@@ -603,11 +662,11 @@ public class WaveDropEngine {
 
     @SuppressLint("MissingPermission")
     private void startBleAdvertising() {
-        if (bleAdvertising || !hasBleAdvertisePerm()) return;
+        if (bleAdvertising || !hasBleAdvertisePerm() || !isBluetoothEnabled()) return;
         try {
             BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
             BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
-            if (adapter == null || !adapter.isEnabled()) return;
+            if (adapter == null) return;
             bleAdvertiser = adapter.getBluetoothLeAdvertiser();
             if (bleAdvertiser == null) return;
 
@@ -625,23 +684,26 @@ public class WaveDropEngine {
                 .addServiceData(new ParcelUuid(BLE_SERVICE_UUID), shortName.getBytes(StandardCharsets.UTF_8))
                 .build();
             bleAdvertiser.startAdvertising(settings, data, scanResp, bleAdvCallback);
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) { bleAdvertising = false; }
     }
 
     @SuppressLint("MissingPermission")
     private void stopBleAdvertising() {
-        if (!bleAdvertising || bleAdvertiser == null || !hasBleAdvertisePerm()) return;
+        if (!bleAdvertising || bleAdvertiser == null || !hasBleAdvertisePerm()) {
+            bleAdvertising = false;
+            return;
+        }
         try { bleAdvertiser.stopAdvertising(bleAdvCallback); } catch (Exception ignored) {}
         bleAdvertising = false;
     }
 
     @SuppressLint("MissingPermission")
     private void startBleScanning() {
-        if (bleScanning || !hasBleScanPerm()) return;
+        if (bleScanning || !hasBleScanPerm() || !isBluetoothEnabled()) return;
         try {
             BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
             BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
-            if (adapter == null || !adapter.isEnabled()) return;
+            if (adapter == null) return;
             bleScanner = adapter.getBluetoothLeScanner();
             if (bleScanner == null) return;
 
@@ -658,7 +720,10 @@ public class WaveDropEngine {
 
     @SuppressLint("MissingPermission")
     private void stopBleScanning() {
-        if (!bleScanning || bleScanner == null || !hasBleScanPerm()) return;
+        if (!bleScanning || bleScanner == null || !hasBleScanPerm()) {
+            bleScanning = false;
+            return;
+        }
         try { bleScanner.stopScan(bleScanCallback); } catch (Exception ignored) {}
         bleScanning = false;
     }
@@ -666,14 +731,14 @@ public class WaveDropEngine {
     // ==================== TCP DIRECT TRANSFER ====================
 
     private void startTcpServer() {
-        executor.execute(() -> {
+        safeExec(() -> {
             try {
                 tcpServer = new ServerSocket();
                 tcpServer.setReuseAddress(true);
                 tcpServer.bind(new InetSocketAddress(TRANSFER_PORT));
                 while (running && tcpServer != null && !tcpServer.isClosed()) {
                     Socket socket = tcpServer.accept();
-                    executor.execute(() -> handleIncomingTransfer(socket));
+                    safeExec(() -> handleIncomingTransfer(socket));
                 }
             } catch (Exception ignored) {}
         });
@@ -803,7 +868,7 @@ public class WaveDropEngine {
         }
 
         cancelRequested = false;
-        executor.execute(() -> {
+        safeExec(() -> {
             Socket socket = null;
             try {
                 JSONArray filesArr = new JSONArray();
@@ -927,7 +992,7 @@ public class WaveDropEngine {
         return name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
     }
 
-    public String getLocalIpv4() {
+    private String getLocalIpv4() {
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces != null && ifaces.hasMoreElements()) {
@@ -945,9 +1010,8 @@ public class WaveDropEngine {
         return "";
     }
 
-    public String buildConnectUrl() {
-        String ip = getLocalIpv4();
-        if (ip.isEmpty()) return "";
+    private String buildConnectUrl(String ip) {
+        if (ip == null || ip.isEmpty()) return "";
         try {
             return "wavedrop://connect?ip=" + ip + "&port=" + TRANSFER_PORT
                 + "&name=" + URLEncoder.encode(deviceName, "UTF-8");
@@ -956,7 +1020,11 @@ public class WaveDropEngine {
         }
     }
 
-    public String buildStatusJson() {
+    public void emitNetworkStatusAsync() {
+        safeExec(this::emitNetworkStatusNow);
+    }
+
+    private void emitNetworkStatusNow() {
         try {
             String ip = getLocalIpv4();
             JSONObject o = new JSONObject();
@@ -968,11 +1036,11 @@ public class WaveDropEngine {
             o.put("bleActive", bleScanning || bleAdvertising);
             o.put("serverReady", tcpServer != null && !tcpServer.isClosed());
             o.put("modelName", getModelName());
-            o.put("connectUrl", buildConnectUrl());
-            return o.toString();
-        } catch (Exception e) {
-            return "{}";
-        }
+            o.put("connectUrl", buildConnectUrl(ip));
+            final String json = o.toString();
+            lastStatusJson = json;
+            mainHandler.post(() -> listener.onNetworkStatus(json));
+        } catch (Exception ignored) {}
     }
 
     private void emitPeers() {
@@ -1014,11 +1082,6 @@ public class WaveDropEngine {
             final String json = o.toString();
             mainHandler.post(() -> listener.onTransferEvent(json));
         } catch (Exception ignored) {}
-    }
-
-    public void emitNetworkStatus() {
-        final String json = buildStatusJson();
-        mainHandler.post(() -> listener.onNetworkStatus(json));
     }
 
     private void closeQuietly(java.io.Closeable c) {

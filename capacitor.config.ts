@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'WaveDrop',
   webDir: 'dist',
   android: {
-    backgroundColor: '#080D18',
+    backgroundColor: '#F4F7FC',
     allowMixedContent: false,
   },
 }

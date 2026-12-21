@@ -139,6 +139,7 @@ export default function App() {
   const [activePanel, setActivePanel] = useState<MenuPanel>(null)
   const [qrOpen, setQrOpen] = useState(false)
 
+  // Also match WebView background cleanly on cold start
   const [pulseKey, setPulseKey] = useState(0)
   const [connectingPeerId, setConnectingPeerId] = useState<string | null>(null)
   const [transfer, setTransfer] = useState<ActiveTransfer | null>(null)
@@ -160,11 +161,14 @@ export default function App() {
     }
   }, [deviceName])
 
-  // Sync device identity + Receive state to native Android discovery engine
+  // Sync device identity + Receive state to native Android discovery engine (debounced)
   useEffect(() => {
     const bridge = getNativeBridge()
     if (!bridge) return
-    bridge.setState(deviceName, visibility, onboarded && mode === 'receive')
+    const timer = window.setTimeout(() => {
+      bridge.setState(deviceName, visibility, onboarded && mode === 'receive')
+    }, 280)
+    return () => window.clearTimeout(timer)
   }, [deviceName, visibility, mode, onboarded, isNativeAndroid])
 
   // Subscribe to native Android ready, peers, transfer, and network events

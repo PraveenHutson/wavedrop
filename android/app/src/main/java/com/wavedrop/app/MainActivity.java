@@ -41,6 +41,8 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     private WaveDropEngine engine;
     private volatile String pendingShareJson = null;
     private boolean jsBridgeAttached = false;
+    private boolean nativeReadySent = false;
+    private boolean permissionsAskedThisSession = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -49,7 +51,6 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
 
         engine = new WaveDropEngine(this, this);
         attachJsBridge();
-        requestDiscoveryPermissions();
         handleShareIntent(getIntent());
     }
 
@@ -65,11 +66,13 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         super.onResume();
         attachJsBridge();
         if (engine != null) {
-            engine.start();
-            mainHandler.postDelayed(() -> {
-                injectNativeFlag();
-                engine.emitNetworkStatus();
-            }, 300L);
+            engine.startAsync();
+        }
+        if (!nativeReadySent) {
+            nativeReadySent = true;
+            mainHandler.postDelayed(this::injectNativeFlag, 250L);
+        } else if (engine != null) {
+            mainHandler.postDelayed(engine::emitNetworkStatusAsync, 250L);
         }
         if (pendingShareJson != null) {
             scheduleShareDispatch(pendingShareJson);
@@ -78,7 +81,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
 
     @Override
     public void onPause() {
-        if (engine != null) engine.stop();
+        if (engine != null) engine.stopAsync();
         super.onPause();
     }
 
@@ -88,22 +91,24 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         if (wv == null) return;
         wv.addJavascriptInterface(new NativeBridge(), "WaveDropNative");
         jsBridgeAttached = true;
-        injectNativeFlag();
     }
 
     private void injectNativeFlag() {
-        if (bridge == null) return;
+        if (isFinishing() || isDestroyed() || bridge == null) return;
         WebView wv = bridge.getWebView();
         if (wv == null) return;
-        String statusJson = engine != null ? engine.buildStatusJson() : "{}";
-        wv.evaluateJavascript(
-            "window.__WAVEDROP_NATIVE__ = true;" +
-            "window.dispatchEvent(new CustomEvent('wavedrop:native-ready', { detail: " + statusJson + " }));",
-            null
-        );
+        String statusJson = engine != null ? engine.getCachedStatusJson() : "{}";
+        try {
+            wv.evaluateJavascript(
+                "window.__WAVEDROP_NATIVE__ = true;" +
+                "window.dispatchEvent(new CustomEvent('wavedrop:native-ready', { detail: " + statusJson + " }));",
+                null
+            );
+        } catch (Exception ignored) {}
     }
 
-    private void requestDiscoveryPermissions() {
+    private void requestDiscoveryPermissionsIfNeeded(boolean force) {
+        if (!force && permissionsAskedThisSession) return;
         List<String> needed = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             addIfMissing(needed, Manifest.permission.NEARBY_WIFI_DEVICES);
@@ -116,7 +121,10 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
             addIfMissing(needed, Manifest.permission.ACCESS_FINE_LOCATION);
         }
         if (!needed.isEmpty()) {
-            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), PERM_REQUEST_CODE);
+            permissionsAskedThisSession = true;
+            try {
+                ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), PERM_REQUEST_CODE);
+            } catch (Exception ignored) {}
         }
     }
 
@@ -130,8 +138,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == PERM_REQUEST_CODE && engine != null) {
-            engine.stop();
-            engine.start();
+            engine.rescan();
         }
     }
 
@@ -246,20 +253,22 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     }
 
     private void scheduleShareDispatch(final String json) {
-        long[] delays = { 120L, 650L, 1400L };
+        long[] delays = { 200L, 800L };
         for (long delay : delays) {
             mainHandler.postDelayed(() -> dispatchEvent("wavedrop:shared-media", json, true), delay);
         }
     }
 
     private void dispatchEvent(String eventName, String jsonPayload, boolean storeGlobal) {
-        if (bridge == null) return;
+        if (isFinishing() || isDestroyed() || bridge == null) return;
         WebView webView = bridge.getWebView();
         if (webView == null) return;
-        String prefix = storeGlobal ? ("window.__WAVEDROP_SHARED__ = " + jsonPayload + ";") : "";
-        String js = prefix + "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + jsonPayload + " }));";
-        webView.evaluateJavascript(js, null);
-        if (storeGlobal) pendingShareJson = null;
+        try {
+            String prefix = storeGlobal ? ("window.__WAVEDROP_SHARED__ = " + jsonPayload + ";") : "";
+            String js = prefix + "window.dispatchEvent(new CustomEvent('" + eventName + "', { detail: " + jsonPayload + " }));";
+            webView.evaluateJavascript(js, null);
+            if (storeGlobal) pendingShareJson = null;
+        } catch (Exception ignored) {}
     }
 
     // ==================== WaveDropEngine.EventListener ====================
@@ -299,7 +308,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
 
         @JavascriptInterface
         public void requestPermissions() {
-            mainHandler.post(MainActivity.this::requestDiscoveryPermissions);
+            mainHandler.post(() -> requestDiscoveryPermissionsIfNeeded(false));
         }
 
         @JavascriptInterface
@@ -325,7 +334,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                         ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.BLUETOOTH_CONNECT)
                             != PackageManager.PERMISSION_GRANTED) {
-                        requestDiscoveryPermissions();
+                        requestDiscoveryPermissionsIfNeeded(true);
                         return;
                     }
                     Intent enableIntent = new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE);
@@ -348,12 +357,12 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
 
         @JavascriptInterface
         public String getStatusJson() {
-            return engine != null ? engine.buildStatusJson() : "{}";
+            return engine != null ? engine.getCachedStatusJson() : "{}";
         }
 
         @JavascriptInterface
         public void refreshNetwork() {
-            if (engine != null) engine.emitNetworkStatus();
+            if (engine != null) engine.emitNetworkStatusAsync();
         }
     }
 
