@@ -145,6 +145,7 @@ public class WaveDropEngine {
     private volatile boolean bleAdvertising = false;
     private volatile boolean bleScanning = false;
 
+    private volatile long lastSubnetScanMs = 0L;
     private final AtomicBoolean beaconLoopActive = new AtomicBoolean(false);
     private final AtomicBoolean subnetScanActive = new AtomicBoolean(false);
     private volatile List<Uri> sharedUris = Collections.emptyList();
@@ -281,6 +282,7 @@ public class WaveDropEngine {
         running = true;
 
         acquireMulticastLock();
+        tryAutoEnableRadios();
         startUdpDiscovery();
         startTcpServer();
         lastShouldAdvertise = shouldAdvertise();
@@ -290,7 +292,33 @@ public class WaveDropEngine {
         startNsdDiscovery();
         startBleScanning();
         emitNetworkStatusNow();
-        scanLocalSubnetAsync();
+    }
+
+    /**
+     * Silently turns on Wi-Fi / Bluetooth ONLY on Android versions where the OS permits it
+     * (Wi-Fi: Android 8–9 / API < 29; Bluetooth: Android 8–12 / API < 33).
+     * On newer Android releases Google blocks silent radio toggling for third-party apps.
+     */
+    @SuppressLint("MissingPermission")
+    @SuppressWarnings("deprecation")
+    private void tryAutoEnableRadios() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                WifiManager wm = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+                if (wm != null && !wm.isWifiEnabled()) {
+                    wm.setWifiEnabled(true);
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && hasBleAdvertisePerm()) {
+                BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+                if (adapter != null && !adapter.isEnabled()) {
+                    adapter.enable();
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     public void stopAsync() {
@@ -1044,7 +1072,10 @@ public class WaveDropEngine {
      * silently drop UDP broadcast and mDNS multicast packets.
      */
     private void scanLocalSubnetAsync() {
-        if (destroyed || !running || !subnetScanActive.compareAndSet(false, true)) return;
+        long now = System.currentTimeMillis();
+        if (destroyed || !running || now - lastSubnetScanMs < 15000L) return;
+        if (!subnetScanActive.compareAndSet(false, true)) return;
+        lastSubnetScanMs = now;
         safeExec(() -> {
             ExecutorService pool = null;
             try {
@@ -1053,7 +1084,7 @@ public class WaveDropEngine {
                 int lastDot = myIp.lastIndexOf('.');
                 if (lastDot < 0) return;
                 String prefix = myIp.substring(0, lastDot + 1);
-                pool = Executors.newFixedThreadPool(24);
+                pool = Executors.newFixedThreadPool(10);
                 for (int i = 1; i <= 254; i++) {
                     if (!running || destroyed) break;
                     final String targetIp = prefix + i;
@@ -1061,7 +1092,7 @@ public class WaveDropEngine {
                     pool.execute(() -> probeTcpPeer(targetIp));
                 }
                 pool.shutdown();
-                pool.awaitTermination(4, java.util.concurrent.TimeUnit.SECONDS);
+                pool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
             } catch (Exception ignored) {
             } finally {
                 if (pool != null) pool.shutdownNow();

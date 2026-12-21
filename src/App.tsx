@@ -693,7 +693,7 @@ export default function App() {
                             setMode('send')
                             if (selectedPhotos.length > 0) startTransfer(peer, 'sending')
                           }}
-                          className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full border backdrop-blur-md cursor-pointer"
+                          className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full border shadow-sm cursor-pointer"
                           style={{
                             background: 'var(--surface)',
                             borderColor: 'var(--line)',
@@ -749,7 +749,7 @@ export default function App() {
         {onboarded && mode !== 'gallery' && (
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-20">
             <div
-              className="flex items-center p-1 rounded-full border backdrop-blur-xl shadow-lg"
+              className="flex items-center p-1 rounded-full border shadow-lg"
               style={{
                 background: 'var(--surface)',
                 borderColor: 'var(--line)',

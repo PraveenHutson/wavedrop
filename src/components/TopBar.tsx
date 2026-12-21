@@ -34,7 +34,7 @@ export function TopBar({
     <header className="relative z-30 flex items-center justify-between px-5 pt-4 pb-2">
       {/* Subtle device identity pill */}
       <div
-        className="flex items-center gap-2 px-3 py-1.5 rounded-full text-[13px] font-semibold backdrop-blur-md border"
+        className="flex items-center gap-2 px-3 py-1.5 rounded-full text-[13px] font-semibold border shadow-sm"
         style={{
           background: 'var(--surface)',
           borderColor: 'var(--line)',
@@ -93,7 +93,7 @@ export function TopBar({
                     ? '0 20px 44px rgba(0,0,0,0.55)'
                     : '0 18px 40px rgba(15,23,42,0.14)',
                 }}
-                className="absolute right-0 mt-2 w-56 rounded-2xl border p-1.5 z-30 backdrop-blur-xl"
+                className="absolute right-0 mt-2 w-56 rounded-2xl border p-1.5 z-30"
               >
                 <MenuItem
                   icon={<Settings className="w-4 h-4" />}

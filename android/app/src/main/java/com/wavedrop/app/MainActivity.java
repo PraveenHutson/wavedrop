@@ -74,16 +74,18 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     public void onResume() {
         super.onResume();
         attachJsBridge();
-        if (engine != null) {
-            engine.startAsync();
-        }
-        enableNfcReader();
-        if (!nativeReadySent) {
-            nativeReadySent = true;
-            mainHandler.postDelayed(this::injectNativeFlag, 250L);
-        } else if (engine != null) {
-            mainHandler.postDelayed(engine::emitNetworkStatusAsync, 250L);
-        }
+        // Let the WebView finish painting cleanly before starting radio/NFC discovery
+        mainHandler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (engine != null) engine.startAsync();
+            enableNfcReader();
+            if (!nativeReadySent) {
+                nativeReadySent = true;
+                injectNativeFlag();
+            } else if (engine != null) {
+                engine.emitNetworkStatusAsync();
+            }
+        }, 700L);
         if (pendingShareJson != null) {
             scheduleShareDispatch(pendingShareJson);
         }
