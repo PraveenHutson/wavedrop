@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
-import { ArrowDownToLine, ArrowUpFromLine } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, Radio } from 'lucide-react'
 import {
   GALLERY_PHOTOS,
   INITIAL_PEERS,
@@ -32,7 +32,7 @@ interface ActiveTransfer {
 }
 
 interface WaveDropNativeApi {
-  setState: (name: string, visibility: string, isReceiving: boolean) => void
+  setState: (name: string, visibility: string, isReceiving: boolean, bringTogether: boolean) => void
   sendToPeer: (peerId: string) => void
   cancelTransfer: () => void
   requestPermissions: () => void
@@ -66,12 +66,18 @@ interface NativeTransferPayload {
   error?: string
 }
 
+interface ProximityTapPayload {
+  peerId: string
+  peerName: string
+  ip?: string
+  via: string
+}
+
 function getNativeBridge(): WaveDropNativeApi | null {
   const win = window as unknown as { WaveDropNative?: WaveDropNativeApi }
   return win.WaveDropNative ?? null
 }
 
-/** Reliable native Android detection — prevents mock demo peers from flashing during bridge startup. */
 function detectIsNativeAndroid(): boolean {
   const win = window as unknown as {
     WaveDropNative?: WaveDropNativeApi
@@ -99,6 +105,7 @@ const PEER_GRADIENTS = [
 
 const STORAGE_ONBOARDED = 'wavedrop.onboarded.v1'
 const STORAGE_NAME = 'wavedrop.deviceName.v1'
+const STORAGE_BRING = 'wavedrop.bringTogether.v1'
 
 export default function App() {
   const osReduceMotion = useReducedMotion() ?? false
@@ -122,6 +129,15 @@ export default function App() {
     return detectIsNativeAndroid() ? 'My Android Phone' : "Praveen's Phone"
   })
 
+  const [bringTogether, setBringTogether] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_BRING)
+      return saved === null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+
   const [mode, setMode] = useState<AppMode>('receive')
   const [darkMode, setDarkMode] = useState(false)
   const [manualReduceMotion, setManualReduceMotion] = useState(false)
@@ -139,20 +155,18 @@ export default function App() {
   const [activePanel, setActivePanel] = useState<MenuPanel>(null)
   const [qrOpen, setQrOpen] = useState(false)
 
-  // Also match WebView background cleanly on cold start
   const [pulseKey, setPulseKey] = useState(0)
   const [connectingPeerId, setConnectingPeerId] = useState<string | null>(null)
   const [transfer, setTransfer] = useState<ActiveTransfer | null>(null)
+  const [tapBanner, setTapBanner] = useState<{ peerName: string; via: string } | null>(null)
 
   const reduceMotion = osReduceMotion || manualReduceMotion
   const selectedPhotos = galleryPhotos.filter((p) => selectedPhotoIds.includes(p.id))
 
-  // Toggle dark class on root for CSS custom properties
   useEffect(() => {
     document.documentElement.classList.toggle('theme-dark', darkMode)
   }, [darkMode])
 
-  // Persist user's device name
   useEffect(() => {
     try {
       if (deviceName.trim()) window.localStorage.setItem(STORAGE_NAME, deviceName.trim())
@@ -161,17 +175,25 @@ export default function App() {
     }
   }, [deviceName])
 
-  // Sync device identity + Receive state to native Android discovery engine (debounced)
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_BRING, bringTogether ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [bringTogether])
+
+  // Debounced sync to native Android discovery & NFC HCE engine
   useEffect(() => {
     const bridge = getNativeBridge()
     if (!bridge) return
     const timer = window.setTimeout(() => {
-      bridge.setState(deviceName, visibility, onboarded && mode === 'receive')
+      bridge.setState(deviceName, visibility, onboarded && mode === 'receive', bringTogether)
     }, 280)
     return () => window.clearTimeout(timer)
-  }, [deviceName, visibility, mode, onboarded, isNativeAndroid])
+  }, [deviceName, visibility, mode, onboarded, bringTogether, isNativeAndroid])
 
-  // Subscribe to native Android ready, peers, transfer, and network events
+  // Subscribe to native Android events (ready, peers, proximity tap, transfer, network)
   useEffect(() => {
     const applyStatus = (status: NetworkStatus) => {
       if (!status) return
@@ -192,13 +214,11 @@ export default function App() {
       setIsNativeAndroid(true)
       setPeers((prev) => (prev === INITIAL_PEERS ? [] : prev))
       try {
-        const parsed = JSON.parse(bridge.getStatusJson()) as NetworkStatus
-        applyStatus(parsed)
+        applyStatus(JSON.parse(bridge.getStatusJson()) as NetworkStatus)
       } catch {
         bridge.refreshNetwork()
       }
     }
-
     syncInitialBridge()
 
     const onReady = (ev: Event) => {
@@ -224,6 +244,14 @@ export default function App() {
           autoAccept: false,
         }))
       )
+    }
+
+    const onProximityTap = (ev: Event) => {
+      const tap = (ev as CustomEvent<ProximityTapPayload>).detail
+      if (!tap) return
+      setPulseKey((k) => k + 1)
+      setTapBanner({ peerName: tap.peerName, via: tap.via })
+      window.setTimeout(() => setTapBanner(null), 3200)
     }
 
     const onTransfer = (ev: Event) => {
@@ -260,11 +288,13 @@ export default function App() {
 
     window.addEventListener('wavedrop:native-ready', onReady)
     window.addEventListener('wavedrop:peers', onPeers)
+    window.addEventListener('wavedrop:proximity-tap', onProximityTap)
     window.addEventListener('wavedrop:transfer', onTransfer)
     window.addEventListener('wavedrop:network', onNetwork)
     return () => {
       window.removeEventListener('wavedrop:native-ready', onReady)
       window.removeEventListener('wavedrop:peers', onPeers)
+      window.removeEventListener('wavedrop:proximity-tap', onProximityTap)
       window.removeEventListener('wavedrop:transfer', onTransfer)
       window.removeEventListener('wavedrop:network', onNetwork)
     }
@@ -309,7 +339,7 @@ export default function App() {
     return () => window.removeEventListener('wavedrop:shared-media', handler)
   }, [])
 
-  // Simulated transfer loop ONLY when running in desktop browser preview
+  // Simulated transfer loop ONLY for desktop browser preview
   useEffect(() => {
     if (isNativeAndroid || !transfer) return
 
@@ -327,9 +357,7 @@ export default function App() {
         setTransfer((curr) => {
           if (!curr || curr.phase !== 'transferring') return curr
           const next = curr.progress + 9 + Math.random() * 8
-          if (next >= 100) {
-            return { ...curr, progress: 100, phase: 'complete' }
-          }
+          if (next >= 100) return { ...curr, progress: 100, phase: 'complete' }
           return { ...curr, progress: next }
         })
       }, 220)
@@ -348,20 +376,13 @@ export default function App() {
     const bridge = getNativeBridge()
     if (bridge) {
       bridge.requestPermissions()
-      bridge.setState(deviceName.trim(), visibility, true)
+      bridge.setState(deviceName.trim(), visibility, true, bringTogether)
       bridge.rescanPeers()
     }
   }
 
-  const handleEnableWifi = () => {
-    const bridge = getNativeBridge()
-    if (bridge) bridge.openWifiPanel()
-  }
-
-  const handleEnableBluetooth = () => {
-    const bridge = getNativeBridge()
-    if (bridge) bridge.enableBluetooth()
-  }
+  const handleEnableWifi = () => getNativeBridge()?.openWifiPanel()
+  const handleEnableBluetooth = () => getNativeBridge()?.enableBluetooth()
 
   const handleConnectByInput = (raw: string): boolean => {
     const bridge = getNativeBridge()
@@ -371,15 +392,11 @@ export default function App() {
       setMode('send')
       return true
     }
-    // Browser preview validation
     const trimmed = raw.trim()
-    if (!trimmed.startsWith('wavedrop://') && !/^\d{1,3}(\.\d{1,3}){3}/.test(trimmed)) {
-      return false
-    }
-    const id = `qr-${Date.now()}`
+    if (!trimmed.startsWith('wavedrop://') && !/^\d{1,3}(\.\d{1,3}){3}/.test(trimmed)) return false
     setPeers((prev) => [
       {
-        id,
+        id: `qr-${Date.now()}`,
         name: trimmed.replace('wavedrop://connect?ip=', '').split('&')[0],
         shortName: 'Direct',
         os: 'Android',
@@ -408,20 +425,11 @@ export default function App() {
     }
 
     setConnectingPeerId(peer.id)
-    const sas = String(Math.floor(1000 + Math.random() * 9000))
-      .split('')
-      .join(' ')
-
+    const sas = String(Math.floor(1000 + Math.random() * 9000)).split('').join(' ')
     window.setTimeout(
       () => {
         setConnectingPeerId(null)
-        setTransfer({
-          direction,
-          phase: 'connecting',
-          peer,
-          progress: 0,
-          sasCode: sas,
-        })
+        setTransfer({ direction, phase: 'connecting', peer, progress: 0, sasCode: sas })
       },
       direction === 'sending' ? 240 : 0
     )
@@ -452,7 +460,9 @@ export default function App() {
 
   const visibilitySubtitle =
     visibility === 'everyone'
-      ? "You're visible to everyone nearby while this screen is on"
+      ? bringTogether
+        ? 'Bring phones close together or keep this screen open to receive'
+        : "You're visible to everyone nearby while this screen is on"
       : visibility === 'trusted'
         ? 'Only your trusted devices can find this phone'
         : 'Discovery is off. Switch visibility on in the menu'
@@ -472,7 +482,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center sm:px-4 sm:py-4 sm:gap-4 p-0">
-      {/* Quiet desktop preview bar outside the phone frame (hidden on native/mobile screens) */}
+      {/* Desktop preview bar (hidden on real mobile devices) */}
       <div className="hidden sm:flex flex-wrap items-center justify-center gap-3">
         <div className="flex items-center gap-2 pr-2">
           <span
@@ -521,11 +531,7 @@ export default function App() {
           type="button"
           onClick={() => setOnboarded((v) => !v)}
           className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer transition-colors hover:bg-[var(--surface-soft)]"
-          style={{
-            background: 'var(--surface)',
-            borderColor: 'var(--line)',
-            color: 'var(--ink)',
-          }}
+          style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }}
         >
           {onboarded ? 'Preview setup' : 'Skip setup'}
         </button>
@@ -535,20 +541,19 @@ export default function App() {
           onClick={() => {
             setOnboarded(true)
             setMode('receive')
+            setPulseKey((k) => k + 1)
+            setTapBanner({ peerName: peers[0]?.name ?? 'MacBook Pro', via: 'NFC Tap' })
+            window.setTimeout(() => setTapBanner(null), 2600)
             startTransfer(peers[0] ?? INITIAL_PEERS[0], 'receiving')
           }}
           className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer transition-colors hover:bg-[var(--surface-soft)]"
-          style={{
-            background: 'var(--surface)',
-            borderColor: 'var(--line)',
-            color: 'var(--ink)',
-          }}
+          style={{ background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--ink)' }}
         >
-          Simulate incoming
+          Simulate tap
         </button>
       </div>
 
-      {/* Mobile Device Viewport — full-bleed on phones, framed on desktop */}
+      {/* Mobile Viewport */}
       <main
         className="relative w-full h-[100svh] sm:max-w-[390px] sm:h-[min(780px,calc(100svh-88px))] sm:min-h-[580px] sm:rounded-[46px] overflow-hidden sm:border-[6px] flex flex-col"
         style={{
@@ -561,7 +566,6 @@ export default function App() {
             : '0 28px 70px rgba(15,23,42,0.16)',
         }}
       >
-        {/* Ambient breathing blue aura + connecting glitch-pulse shockwave */}
         <AuraBackground
           active={onboarded && visibility !== 'off' && (mode === 'receive' || !!transfer)}
           pulseKey={pulseKey}
@@ -569,6 +573,30 @@ export default function App() {
           reduceMotion={reduceMotion}
           hidden={mode === 'gallery' && !transfer}
         />
+
+        {/* Tap-to-Connect handshake toast */}
+        <AnimatePresence>
+          {tapBanner && (
+            <motion.div
+              key="tap-banner"
+              initial={{ opacity: 0, y: -16, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -12, scale: 0.95 }}
+              transition={{ type: 'spring', stiffness: 460, damping: 28 }}
+              className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full border shadow-lg flex items-center gap-2 whitespace-nowrap"
+              style={{
+                background: 'var(--surface)',
+                borderColor: 'rgba(59,107,255,0.45)',
+                color: 'var(--ink)',
+              }}
+            >
+              <Radio className="w-3.5 h-3.5 text-[#3B6BFF]" />
+              <span className="text-[12.5px] font-semibold">
+                {tapBanner.via} · {tapBanner.peerName}
+              </span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Top bar with vertical three-dot menu */}
         {onboarded && (mode !== 'gallery' || transfer) ? (
@@ -642,20 +670,57 @@ export default function App() {
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.98 }}
                 transition={{ duration: 0.22 }}
-                className="relative z-10 flex-1 flex flex-col items-center justify-center px-9 pb-20 text-center"
+                className="relative z-10 flex-1 flex flex-col items-center justify-between px-6 pt-12 pb-24 text-center"
               >
-                <motion.h1
-                  className="text-[24px] font-bold tracking-tight"
-                  style={{ color: 'var(--ink)' }}
-                >
-                  {visibility === 'off' ? 'Hidden from nearby' : 'Ready to receive...'}
-                </motion.h1>
-                <p
-                  className="mt-2.5 text-[14px] leading-relaxed max-w-[260px]"
-                  style={{ color: 'var(--ink-muted)' }}
-                >
-                  {visibilitySubtitle}
-                </p>
+                <div className="flex-1 flex flex-col items-center justify-center">
+                  <h1 className="text-[24px] font-bold tracking-tight" style={{ color: 'var(--ink)' }}>
+                    {visibility === 'off' ? 'Hidden from nearby' : 'Ready to receive...'}
+                  </h1>
+                  <p
+                    className="mt-2.5 text-[14px] leading-relaxed max-w-[265px]"
+                    style={{ color: 'var(--ink-muted)' }}
+                  >
+                    {visibilitySubtitle}
+                  </p>
+                </div>
+
+                {/* Live Nearby Devices directly inside Receive */}
+                {visibility !== 'off' && peers.length > 0 && (
+                  <div className="w-full space-y-2">
+                    <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                      Nearby devices ({peers.length})
+                    </div>
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      {peers.map((peer) => (
+                        <motion.button
+                          key={peer.id}
+                          type="button"
+                          whileTap={{ scale: 0.94 }}
+                          onClick={() => {
+                            setMode('send')
+                            if (selectedPhotos.length > 0) startTransfer(peer, 'sending')
+                          }}
+                          className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-full border backdrop-blur-md cursor-pointer"
+                          style={{
+                            background: 'var(--surface)',
+                            borderColor: 'var(--line)',
+                            color: 'var(--ink)',
+                          }}
+                        >
+                          <span
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[10px] font-bold"
+                            style={{ background: peer.gradient }}
+                          >
+                            {peer.initials}
+                          </span>
+                          <span className="text-[12.5px] font-semibold truncate max-w-[120px]">
+                            {peer.name}
+                          </span>
+                        </motion.button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </motion.section>
             ) : (
               <motion.section
@@ -718,9 +783,7 @@ export default function App() {
                       if (tab.id === 'send') getNativeBridge()?.rescanPeers()
                     }}
                     className="relative flex items-center gap-2 px-6 py-2.5 rounded-full text-[13.5px] font-semibold cursor-pointer z-10 transition-colors"
-                    style={{
-                      color: active ? '#FFFFFF' : 'var(--ink-muted)',
-                    }}
+                    style={{ color: active ? '#FFFFFF' : 'var(--ink-muted)' }}
                   >
                     {active && (
                       <motion.div
@@ -748,6 +811,7 @@ export default function App() {
           deviceName={deviceName}
           visibility={visibility}
           autoRevert={autoRevert}
+          bringTogether={bringTogether}
           darkMode={darkMode}
           reduceMotion={reduceMotion}
           peers={peers}
@@ -756,6 +820,7 @@ export default function App() {
           onChangeDeviceName={setDeviceName}
           onChangeVisibility={setVisibility}
           onToggleAutoRevert={() => setAutoRevert((v) => !v)}
+          onToggleBringTogether={() => setBringTogether((v) => !v)}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onToggleReduceMotion={() => setManualReduceMotion((r) => !r)}
           onToggleTrust={(id) =>

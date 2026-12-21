@@ -23,6 +23,7 @@ import android.net.Uri;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
+import android.nfc.NfcAdapter;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -76,6 +77,7 @@ public class WaveDropEngine {
         void onPeersChanged(String peersJson);
         void onTransferEvent(String eventJson);
         void onNetworkStatus(String statusJson);
+        void onProximityTap(String tapJson);
     }
 
     private static final int DISCOVERY_PORT = 45454;
@@ -84,6 +86,8 @@ public class WaveDropEngine {
     private static final UUID BLE_SERVICE_UUID =
         UUID.fromString("7d8c2a10-4b9f-4e6a-9c31-a0b1c2d3e4f5");
     private static final long PEER_TTL_MS = 8000L;
+    private static final int CLOSE_PROXIMITY_RSSI = -48; // ~few cm apart
+    private static final long PROXIMITY_COOLDOWN_MS = 7000L;
 
     public static class PeerRecord {
         public final String id;
@@ -117,6 +121,8 @@ public class WaveDropEngine {
     private volatile String deviceName;
     private volatile String visibility = "everyone";
     private volatile boolean isReceivingScreen = false;
+    private volatile boolean bringTogetherEnabled = true;
+    private volatile long lastProximityTriggerMs = 0L;
     private volatile boolean running = false;
     private volatile boolean destroyed = false;
     private volatile boolean cancelRequested = false;
@@ -176,16 +182,18 @@ public class WaveDropEngine {
         this.sharedUris = uris != null ? new ArrayList<>(uris) : Collections.emptyList();
     }
 
-    public void updateState(String name, String visibilityMode, boolean receivingMode) {
+    public void updateState(String name, String visibilityMode, boolean receivingMode, boolean bringTogether) {
         if (destroyed) return;
         final String nextName = (name != null && !name.trim().isEmpty()) ? name.trim() : this.deviceName;
         final String nextVis = visibilityMode != null ? visibilityMode : this.visibility;
         final boolean nameChanged = !nextName.equals(this.deviceName);
-        final boolean modeChanged = nextVis != null && (!nextVis.equals(this.visibility) || receivingMode != this.isReceivingScreen);
+        final boolean modeChanged = !nextVis.equals(this.visibility) || receivingMode != this.isReceivingScreen || bringTogether != this.bringTogetherEnabled;
 
         this.deviceName = nextName;
         this.visibility = nextVis;
         this.isReceivingScreen = receivingMode;
+        this.bringTogetherEnabled = bringTogether;
+        refreshHcePayload();
 
         if (!running || (!nameChanged && !modeChanged)) return;
 
@@ -203,6 +211,58 @@ public class WaveDropEngine {
             }
             emitNetworkStatusAsync();
         });
+    }
+
+    public boolean isBringTogetherEnabled() {
+        return bringTogetherEnabled;
+    }
+
+    public void refreshHcePayload() {
+        try {
+            String ip = getLocalIpv4();
+            JSONObject obj = new JSONObject();
+            obj.put("id", deviceId);
+            String shortName = deviceName.length() > 24 ? deviceName.substring(0, 24) : deviceName;
+            obj.put("name", shortName);
+            obj.put("ip", ip);
+            obj.put("port", TRANSFER_PORT);
+            WaveDropHceService.currentBeaconJson = obj.toString();
+            WaveDropHceService.tapAllowed = bringTogetherEnabled && !"off".equals(visibility);
+        } catch (Exception ignored) {}
+    }
+
+    public void handleNfcTapJson(String json) {
+        if (!bringTogetherEnabled || json == null || json.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(json);
+            String id = obj.optString("id", "");
+            if (id.isEmpty() || deviceId.equals(id)) return;
+            String name = obj.optString("name", "Nearby Phone");
+            String ip = obj.optString("ip", "");
+            int port = obj.optInt("port", TRANSFER_PORT);
+            String transport = !ip.isEmpty() ? "Tap · Wi-Fi" : "Tap · NFC";
+            peers.put(id, new PeerRecord(id, name, "Android", ip, port, transport, true));
+            emitPeers();
+            triggerProximityEvent(id, name, ip, "NFC Tap");
+            if (!ip.isEmpty() && !sharedUris.isEmpty()) {
+                sendSharedToPeer(id);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void triggerProximityEvent(String peerId, String peerName, String ip, String via) {
+        long now = System.currentTimeMillis();
+        if (now - lastProximityTriggerMs < PROXIMITY_COOLDOWN_MS) return;
+        lastProximityTriggerMs = now;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("peerId", peerId);
+            o.put("peerName", peerName);
+            o.put("ip", ip);
+            o.put("via", via);
+            final String json = o.toString();
+            mainHandler.post(() -> listener.onProximityTap(json));
+        } catch (Exception ignored) {}
     }
 
     public void startAsync() {
@@ -223,6 +283,7 @@ public class WaveDropEngine {
         startTcpServer();
         lastShouldAdvertise = shouldAdvertise();
         lastAdvertisedName = deviceName;
+        refreshHcePayload();
         syncAdvertisingState();
         startNsdDiscovery();
         startBleScanning();
@@ -625,6 +686,20 @@ public class WaveDropEngine {
             boolean isNew = !peers.containsKey(id);
             peers.put(id, new PeerRecord(id, name, "Android", "", TRANSFER_PORT, "Bluetooth", false));
             if (isNew) emitPeers();
+
+            // AirDrop-style ultra-close BLE proximity fallback when held a few cm apart
+            if (bringTogetherEnabled && result.getRssi() >= CLOSE_PROXIMITY_RSSI) {
+                String matchId = id;
+                String matchIp = "";
+                for (PeerRecord p : peers.values()) {
+                    if (p.name.equalsIgnoreCase(name) && !p.ip.isEmpty()) {
+                        matchId = p.id;
+                        matchIp = p.ip;
+                        break;
+                    }
+                }
+                triggerProximityEvent(matchId, name, matchIp, "Close Proximity");
+            }
         }
     };
 
@@ -1037,6 +1112,10 @@ public class WaveDropEngine {
             o.put("serverReady", tcpServer != null && !tcpServer.isClosed());
             o.put("modelName", getModelName());
             o.put("connectUrl", buildConnectUrl(ip));
+            NfcAdapter nfc = NfcAdapter.getDefaultAdapter(context);
+            o.put("hasNfc", nfc != null);
+            o.put("nfcEnabled", nfc != null && nfc.isEnabled());
+            o.put("bringTogether", bringTogetherEnabled);
             final String json = o.toString();
             lastStatusJson = json;
             mainHandler.post(() -> listener.onNetworkStatus(json));
@@ -1054,9 +1133,11 @@ public class WaveDropEngine {
                 o.put("ip", p.ip);
                 o.put("route", "Bluetooth".equals(p.transport)
                     ? "Bluetooth nearby"
-                    : "QR · Direct".equals(p.transport)
-                        ? "QR · Direct"
-                        : "Wi-Fi · Ready");
+                    : p.transport != null && p.transport.startsWith("Tap")
+                        ? p.transport
+                        : "QR · Direct".equals(p.transport)
+                            ? "QR · Direct"
+                            : "Wi-Fi · Ready");
                 o.put("transport", p.transport);
                 o.put("trusted", p.pinned);
                 arr.put(o);

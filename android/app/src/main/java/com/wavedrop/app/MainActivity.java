@@ -9,10 +9,15 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.nfc.tech.IsoDep;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Base64;
@@ -24,7 +29,9 @@ import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,6 +46,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WaveDropEngine engine;
+    private NfcAdapter nfcAdapter;
     private volatile String pendingShareJson = null;
     private boolean jsBridgeAttached = false;
     private boolean nativeReadySent = false;
@@ -50,6 +58,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         EdgeToEdge.enable(this);
 
         engine = new WaveDropEngine(this, this);
+        nfcAdapter = NfcAdapter.getDefaultAdapter(this);
         attachJsBridge();
         handleShareIntent(getIntent());
     }
@@ -68,6 +77,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         if (engine != null) {
             engine.startAsync();
         }
+        enableNfcReader();
         if (!nativeReadySent) {
             nativeReadySent = true;
             mainHandler.postDelayed(this::injectNativeFlag, 250L);
@@ -81,8 +91,62 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
 
     @Override
     public void onPause() {
+        disableNfcReader();
         if (engine != null) engine.stopAsync();
         super.onPause();
+    }
+
+    private void enableNfcReader() {
+        if (nfcAdapter == null || !nfcAdapter.isEnabled()) return;
+        try {
+            int flags = NfcAdapter.FLAG_READER_NFC_A
+                | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
+                | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS;
+            nfcAdapter.enableReaderMode(this, this::onNfcTagDiscovered, flags, null);
+        } catch (Exception ignored) {}
+    }
+
+    private void disableNfcReader() {
+        if (nfcAdapter == null) return;
+        try {
+            nfcAdapter.disableReaderMode(this);
+        } catch (Exception ignored) {}
+    }
+
+    private void onNfcTagDiscovered(Tag tag) {
+        if (engine == null || !engine.isBringTogetherEnabled()) return;
+        IsoDep isoDep = IsoDep.get(tag);
+        if (isoDep == null) return;
+        try {
+            isoDep.connect();
+            isoDep.setTimeout(1500);
+            byte[] resp = isoDep.transceive(WaveDropHceService.SELECT_APDU_HEADER);
+            if (resp != null && resp.length >= 2) {
+                int sw1 = resp[resp.length - 2] & 0xFF;
+                int sw2 = resp[resp.length - 1] & 0xFF;
+                if (sw1 == 0x90 && sw2 == 0x00) {
+                    byte[] body = Arrays.copyOf(resp, resp.length - 2);
+                    String json = new String(body, StandardCharsets.UTF_8);
+                    vibrateTap();
+                    engine.handleNfcTapJson(json);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { isoDep.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void vibrateTap() {
+        try {
+            Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                v.vibrate(45);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void attachJsBridge() {
@@ -288,12 +352,18 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         dispatchEvent("wavedrop:network", statusJson, false);
     }
 
+    @Override
+    public void onProximityTap(String tapJson) {
+        vibrateTap();
+        dispatchEvent("wavedrop:proximity-tap", tapJson, false);
+    }
+
     // ==================== JS Interface ====================
 
     public class NativeBridge {
         @JavascriptInterface
-        public void setState(String name, String visibility, boolean isReceiving) {
-            if (engine != null) engine.updateState(name, visibility, isReceiving);
+        public void setState(String name, String visibility, boolean isReceiving, boolean bringTogether) {
+            if (engine != null) engine.updateState(name, visibility, isReceiving, bringTogether);
         }
 
         @JavascriptInterface

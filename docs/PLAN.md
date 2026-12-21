@@ -74,7 +74,11 @@ A reliable AirDrop clone succeeds by picking the fastest available path automati
 > **Optional Phase 2 enhancement — BLE Proximity Beacon:** Broadcast a rotating 4-byte anonymous hash + device capability flag over Bluetooth Low Energy to detect nearby devices even before joining the same subnet, then hand off the heavy data transfer to Wi-Fi / LAN.
 
 ### Protocol Handshake (Summary)
-1. **Announce:** Broadcast ephemeral ID, device nickname, OS type, device form factor, port, and protocol version.
+0. **Optional "Bring Devices Together" Tap Shortcut (AirDrop / NameDrop style):**
+   - **Android ↔ Android:** Uses **NFC Host Card Emulation (`WaveDropHceService`, AID `F05741564544524F50`) + `NfcAdapter.enableReaderMode`** to exchange `{ id, name, ip, port }` in `< 50ms` when two phones tap together — triggering haptic vibration + AirDrop shockwave bloom and automatically starting Wi-Fi transfer if photos are staged (no need to keep phones touching after handshake!).
+   - **Fallback without NFC:** Ultra-close **BLE RSSI proximity** (`RSSI >= -48 dBm`) detects phones held a few centimeters apart.
+   - **Platform note:** Third-party iOS apps cannot use raw peer-to-peer NFC HCE like Apple AirDrop/NameDrop, so iOS uses **BLE close proximity + Wi-Fi mDNS + QR code**; Windows/macOS use **Wi-Fi mDNS/UDP + BLE + QR**.
+1. **Announce:** Broadcast ephemeral ID, device nickname, OS type, device form factor, port, and protocol version (shown cleanly in **both** `Send` and the bottom of `Receive`).
 2. **Connect & Authenticate:** Open mutual-TLS 1.3 connection; exchange Ed25519 public key and self-signed cert fingerprint.
 3. **Offer Metadata:** Sender transmits file list (name, MIME type, byte size, optional tiny blurred thumbnail) — **no file bytes sent yet**.
 4. **Consent Gate:**

@@ -10,6 +10,9 @@ export interface NetworkStatus {
   mdnsActive: boolean
   bleActive: boolean
   serverReady: boolean
+  hasNfc?: boolean
+  nfcEnabled?: boolean
+  bringTogether?: boolean
   modelName?: string
   connectUrl?: string
 }
@@ -19,6 +22,7 @@ interface SettingsSheetProps {
   deviceName: string
   visibility: VisibilityMode
   autoRevert: boolean
+  bringTogether: boolean
   darkMode: boolean
   reduceMotion: boolean
   peers: PeerDevice[]
@@ -27,6 +31,7 @@ interface SettingsSheetProps {
   onChangeDeviceName: (name: string) => void
   onChangeVisibility: (mode: VisibilityMode) => void
   onToggleAutoRevert: () => void
+  onToggleBringTogether: () => void
   onToggleDarkMode: () => void
   onToggleReduceMotion: () => void
   onToggleTrust: (id: string) => void
@@ -37,6 +42,7 @@ export function SettingsSheet({
   deviceName,
   visibility,
   autoRevert,
+  bringTogether,
   darkMode,
   reduceMotion,
   peers,
@@ -45,6 +51,7 @@ export function SettingsSheet({
   onChangeDeviceName,
   onChangeVisibility,
   onToggleAutoRevert,
+  onToggleBringTogether,
   onToggleDarkMode,
   onToggleReduceMotion,
   onToggleTrust,
@@ -149,6 +156,12 @@ export function SettingsSheet({
                   </div>
 
                   <ToggleRow
+                    title="Bring devices together"
+                    desc="Tap phones via NFC or hold close via Bluetooth to connect"
+                    checked={bringTogether}
+                    onChange={onToggleBringTogether}
+                  />
+                  <ToggleRow
                     title="Auto-revert after 10 min"
                     desc="Switch back from Everyone to Trusted"
                     checked={autoRevert}
@@ -235,6 +248,17 @@ export function SettingsSheet({
                       name: 'Bluetooth LE proximity scan',
                       status: networkStatus ? (networkStatus.bleActive ? 'Scanning' : 'Permission off') : 'Standby',
                       ok: networkStatus ? networkStatus.bleActive : true,
+                    },
+                    {
+                      name: 'Tap-to-connect (NFC HCE)',
+                      status: networkStatus
+                        ? networkStatus.hasNfc
+                          ? networkStatus.nfcEnabled
+                            ? 'Ready'
+                            : 'NFC off'
+                          : 'No NFC'
+                        : 'Ready',
+                      ok: networkStatus ? Boolean(networkStatus.nfcEnabled) : true,
                     },
                     {
                       name: 'Direct receive server (port 45455)',
