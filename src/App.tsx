@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
-import { ArrowDownToLine, ArrowUpFromLine, QrCode, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine } from 'lucide-react'
 import {
   GALLERY_PHOTOS,
   INITIAL_PEERS,
@@ -17,6 +17,8 @@ import { GalleryView, WaveDropGlyph } from './components/GalleryView'
 import { SendView } from './components/SendView'
 import { TransferCard } from './components/TransferCard'
 import { SettingsSheet, type NetworkStatus } from './components/SettingsSheet'
+import { OnboardingView } from './components/OnboardingView'
+import { QrConnectModal } from './components/QrConnectModal'
 
 interface ActiveTransfer {
   direction: 'sending' | 'receiving'
@@ -34,6 +36,11 @@ interface WaveDropNativeApi {
   sendToPeer: (peerId: string) => void
   cancelTransfer: () => void
   requestPermissions: () => void
+  openWifiPanel: () => void
+  enableBluetooth: () => void
+  rescanPeers: () => void
+  connectByLink: (linkOrIp: string) => string
+  getStatusJson: () => string
   refreshNetwork: () => void
 }
 
@@ -64,6 +71,19 @@ function getNativeBridge(): WaveDropNativeApi | null {
   return win.WaveDropNative ?? null
 }
 
+/** Reliable native Android detection — prevents mock demo peers from flashing during bridge startup. */
+function detectIsNativeAndroid(): boolean {
+  const win = window as unknown as {
+    WaveDropNative?: WaveDropNativeApi
+    __WAVEDROP_NATIVE__?: boolean
+    Capacitor?: { isNativePlatform?: () => boolean }
+  }
+  if (win.WaveDropNative || win.__WAVEDROP_NATIVE__) return true
+  if (win.Capacitor?.isNativePlatform?.()) return true
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  return /Android/i.test(ua) && /;\s*wv\)/i.test(ua)
+}
+
 function makeInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean)
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
@@ -77,22 +97,42 @@ const PEER_GRADIENTS = [
   'linear-gradient(135deg, #0284C7 0%, #2563EB 100%)',
 ]
 
+const STORAGE_ONBOARDED = 'wavedrop.onboarded.v1'
+const STORAGE_NAME = 'wavedrop.deviceName.v1'
+
 export default function App() {
   const osReduceMotion = useReducedMotion() ?? false
-  const isNativeAndroid = getNativeBridge() !== null
+  const [isNativeAndroid, setIsNativeAndroid] = useState<boolean>(() => detectIsNativeAndroid())
+
+  const [onboarded, setOnboarded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(STORAGE_ONBOARDED) === '1'
+    } catch {
+      return false
+    }
+  })
+
+  const [deviceName, setDeviceName] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_NAME)
+      if (saved && saved.trim()) return saved.trim()
+    } catch {
+      // ignore
+    }
+    return detectIsNativeAndroid() ? 'My Android Phone' : "Praveen's Phone"
+  })
 
   const [mode, setMode] = useState<AppMode>('receive')
   const [darkMode, setDarkMode] = useState(false)
   const [manualReduceMotion, setManualReduceMotion] = useState(false)
-  const [deviceName, setDeviceName] = useState("Praveen's Phone")
   const [visibility, setVisibility] = useState<VisibilityMode>('everyone')
   const [autoRevert, setAutoRevert] = useState(true)
-  const [peers, setPeers] = useState<PeerDevice[]>(isNativeAndroid ? [] : INITIAL_PEERS)
+  const [peers, setPeers] = useState<PeerDevice[]>(() => (detectIsNativeAndroid() ? [] : INITIAL_PEERS))
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus | null>(null)
 
   const [galleryPhotos, setGalleryPhotos] = useState<GalleryPhoto[]>(GALLERY_PHOTOS)
-  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>(
-    isNativeAndroid ? [] : ['ph-1', 'ph-2', 'ph-3']
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>(() =>
+    detectIsNativeAndroid() ? [] : ['ph-1', 'ph-2', 'ph-3']
   )
   const [shareSheetOpen, setShareSheetOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -111,15 +151,59 @@ export default function App() {
     document.documentElement.classList.toggle('theme-dark', darkMode)
   }, [darkMode])
 
+  // Persist user's device name
+  useEffect(() => {
+    try {
+      if (deviceName.trim()) window.localStorage.setItem(STORAGE_NAME, deviceName.trim())
+    } catch {
+      // ignore
+    }
+  }, [deviceName])
+
   // Sync device identity + Receive state to native Android discovery engine
   useEffect(() => {
     const bridge = getNativeBridge()
     if (!bridge) return
-    bridge.setState(deviceName, visibility, mode === 'receive')
-  }, [deviceName, visibility, mode])
+    bridge.setState(deviceName, visibility, onboarded && mode === 'receive')
+  }, [deviceName, visibility, mode, onboarded, isNativeAndroid])
 
-  // Subscribe to real native Android discovery, transfer, and network events
+  // Subscribe to native Android ready, peers, transfer, and network events
   useEffect(() => {
+    const applyStatus = (status: NetworkStatus) => {
+      if (!status) return
+      setNetworkStatus(status)
+      if (status.modelName) {
+        try {
+          const saved = window.localStorage.getItem(STORAGE_NAME)
+          if (!saved || !saved.trim()) setDeviceName(status.modelName)
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const syncInitialBridge = () => {
+      const bridge = getNativeBridge()
+      if (!bridge) return
+      setIsNativeAndroid(true)
+      setPeers((prev) => (prev === INITIAL_PEERS ? [] : prev))
+      try {
+        const parsed = JSON.parse(bridge.getStatusJson()) as NetworkStatus
+        applyStatus(parsed)
+      } catch {
+        bridge.refreshNetwork()
+      }
+    }
+
+    syncInitialBridge()
+
+    const onReady = (ev: Event) => {
+      setIsNativeAndroid(true)
+      setPeers((prev) => (prev === INITIAL_PEERS ? [] : prev))
+      const detail = (ev as CustomEvent<NetworkStatus>).detail
+      if (detail) applyStatus(detail)
+    }
+
     const onPeers = (ev: Event) => {
       const list = (ev as CustomEvent<NativePeerPayload[]>).detail
       if (!Array.isArray(list)) return
@@ -141,9 +225,7 @@ export default function App() {
     const onTransfer = (ev: Event) => {
       const payload = (ev as CustomEvent<NativeTransferPayload>).detail
       if (!payload) return
-      if (payload.phase === 'connecting') {
-        setPulseKey((k) => k + 1)
-      }
+      if (payload.phase === 'connecting') setPulseKey((k) => k + 1)
       setConnectingPeerId(null)
       setTransfer({
         direction: payload.direction,
@@ -169,13 +251,15 @@ export default function App() {
 
     const onNetwork = (ev: Event) => {
       const status = (ev as CustomEvent<NetworkStatus>).detail
-      if (status) setNetworkStatus(status)
+      if (status) applyStatus(status)
     }
 
+    window.addEventListener('wavedrop:native-ready', onReady)
     window.addEventListener('wavedrop:peers', onPeers)
     window.addEventListener('wavedrop:transfer', onTransfer)
     window.addEventListener('wavedrop:network', onNetwork)
     return () => {
+      window.removeEventListener('wavedrop:native-ready', onReady)
       window.removeEventListener('wavedrop:peers', onPeers)
       window.removeEventListener('wavedrop:transfer', onTransfer)
       window.removeEventListener('wavedrop:network', onNetwork)
@@ -202,6 +286,7 @@ export default function App() {
       setShareSheetOpen(false)
       setMode('send')
       setPulseKey((k) => k + 1)
+      getNativeBridge()?.rescanPeers()
     }
 
     const win = window as unknown as {
@@ -247,6 +332,64 @@ export default function App() {
       return () => window.clearInterval(interval)
     }
   }, [isNativeAndroid, transfer?.phase])
+
+  const completeOnboarding = () => {
+    try {
+      window.localStorage.setItem(STORAGE_ONBOARDED, '1')
+      window.localStorage.setItem(STORAGE_NAME, deviceName.trim())
+    } catch {
+      // ignore
+    }
+    setOnboarded(true)
+    const bridge = getNativeBridge()
+    if (bridge) {
+      bridge.requestPermissions()
+      bridge.setState(deviceName.trim(), visibility, true)
+      bridge.rescanPeers()
+    }
+  }
+
+  const handleEnableWifi = () => {
+    const bridge = getNativeBridge()
+    if (bridge) bridge.openWifiPanel()
+  }
+
+  const handleEnableBluetooth = () => {
+    const bridge = getNativeBridge()
+    if (bridge) bridge.enableBluetooth()
+  }
+
+  const handleConnectByInput = (raw: string): boolean => {
+    const bridge = getNativeBridge()
+    if (bridge) {
+      const peerId = bridge.connectByLink(raw)
+      if (!peerId) return false
+      setMode('send')
+      return true
+    }
+    // Browser preview validation
+    const trimmed = raw.trim()
+    if (!trimmed.startsWith('wavedrop://') && !/^\d{1,3}(\.\d{1,3}){3}/.test(trimmed)) {
+      return false
+    }
+    const id = `qr-${Date.now()}`
+    setPeers((prev) => [
+      {
+        id,
+        name: trimmed.replace('wavedrop://connect?ip=', '').split('&')[0],
+        shortName: 'Direct',
+        os: 'Android',
+        trusted: true,
+        route: 'QR · Direct',
+        initials: 'QR',
+        gradient: PEER_GRADIENTS[0],
+        autoAccept: true,
+      },
+      ...prev,
+    ])
+    setMode('send')
+    return true
+  }
 
   const startTransfer = (peer: PeerDevice, direction: 'sending' | 'receiving') => {
     setMenuOpen(false)
@@ -354,14 +497,15 @@ export default function App() {
               key={key}
               type="button"
               onClick={() => {
+                setOnboarded(true)
                 setTransfer(null)
                 setShareSheetOpen(false)
                 setMode(key)
               }}
               className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold cursor-pointer transition-colors"
               style={{
-                background: mode === key && !transfer ? 'var(--accent)' : 'transparent',
-                color: mode === key && !transfer ? '#FFFFFF' : 'var(--ink-muted)',
+                background: onboarded && mode === key && !transfer ? 'var(--accent)' : 'transparent',
+                color: onboarded && mode === key && !transfer ? '#FFFFFF' : 'var(--ink-muted)',
               }}
             >
               {label}
@@ -371,7 +515,21 @@ export default function App() {
 
         <button
           type="button"
+          onClick={() => setOnboarded((v) => !v)}
+          className="px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold border cursor-pointer transition-colors hover:bg-[var(--surface-soft)]"
+          style={{
+            background: 'var(--surface)',
+            borderColor: 'var(--line)',
+            color: 'var(--ink)',
+          }}
+        >
+          {onboarded ? 'Preview setup' : 'Skip setup'}
+        </button>
+
+        <button
+          type="button"
           onClick={() => {
+            setOnboarded(true)
             setMode('receive')
             startTransfer(peers[0] ?? INITIAL_PEERS[0], 'receiving')
           }}
@@ -401,7 +559,7 @@ export default function App() {
       >
         {/* Ambient breathing blue aura + connecting glitch-pulse shockwave */}
         <AuraBackground
-          active={visibility !== 'off' && (mode === 'receive' || !!transfer)}
+          active={onboarded && visibility !== 'off' && (mode === 'receive' || !!transfer)}
           pulseKey={pulseKey}
           completeGlow={transfer?.phase === 'complete'}
           reduceMotion={reduceMotion}
@@ -409,7 +567,7 @@ export default function App() {
         />
 
         {/* Top bar with vertical three-dot menu */}
-        {mode !== 'gallery' || transfer ? (
+        {onboarded && (mode !== 'gallery' || transfer) ? (
           <TopBar
             deviceName={deviceName}
             visibility={visibility}
@@ -428,7 +586,18 @@ export default function App() {
         {/* Active View Area */}
         <div className="relative flex-1 flex flex-col min-h-0">
           <AnimatePresence mode="wait">
-            {transfer ? (
+            {!onboarded ? (
+              <OnboardingView
+                key="view-onboarding"
+                deviceName={deviceName}
+                networkStatus={networkStatus}
+                isNativeAndroid={isNativeAndroid}
+                onChangeDeviceName={setDeviceName}
+                onEnableWifi={handleEnableWifi}
+                onEnableBluetooth={handleEnableBluetooth}
+                onComplete={completeOnboarding}
+              />
+            ) : transfer ? (
               <TransferCard
                 key="transfer-active"
                 direction={transfer.direction}
@@ -498,9 +667,16 @@ export default function App() {
                   peers={peers}
                   connectingPeerId={connectingPeerId}
                   isNativeAndroid={isNativeAndroid}
+                  networkStatus={networkStatus}
                   onSelectPeer={(peer) => startTransfer(peer, 'sending')}
                   onEditSelection={() => setMode('gallery')}
-                  onOpenQr={() => setQrOpen(true)}
+                  onOpenQr={() => {
+                    getNativeBridge()?.refreshNetwork()
+                    setQrOpen(true)
+                  }}
+                  onRescan={() => getNativeBridge()?.rescanPeers()}
+                  onEnableWifi={handleEnableWifi}
+                  onEnableBluetooth={handleEnableBluetooth}
                 />
               </motion.section>
             )}
@@ -508,7 +684,7 @@ export default function App() {
         </div>
 
         {/* Floating Dual Pill Toggle: [ Receive | Send ] */}
-        {mode !== 'gallery' && (
+        {onboarded && mode !== 'gallery' && (
           <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-20">
             <div
               className="flex items-center p-1 rounded-full border backdrop-blur-xl shadow-lg"
@@ -535,6 +711,7 @@ export default function App() {
                     onClick={() => {
                       setTransfer(null)
                       setMode(tab.id)
+                      if (tab.id === 'send') getNativeBridge()?.rescanPeers()
                     }}
                     className="relative flex items-center gap-2 px-6 py-2.5 rounded-full text-[13.5px] font-semibold cursor-pointer z-10 transition-colors"
                     style={{
@@ -584,60 +761,16 @@ export default function App() {
           }
         />
 
-        {/* QR Code Pairing Fallback Modal */}
-        <AnimatePresence>
-          {qrOpen && (
-            <>
-              <motion.div
-                key="qr-bg"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={() => setQrOpen(false)}
-                className="absolute inset-0 bg-slate-950/45 backdrop-blur-[2px] z-40"
-              />
-              <motion.div
-                key="qr-card"
-                initial={{ opacity: 0, scale: 0.92, y: 12 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.94, y: 8 }}
-                transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-                className="absolute left-6 right-6 top-1/2 -translate-y-1/2 z-50 rounded-3xl p-5 border text-center"
-                style={{
-                  background: 'var(--surface)',
-                  borderColor: 'var(--line)',
-                  boxShadow: '0 24px 60px rgba(0,0,0,0.28)',
-                }}
-              >
-                <div className="flex items-center justify-between mb-3">
-                  <span className="text-[15px] font-bold" style={{ color: 'var(--ink)' }}>
-                    Connect via QR
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Close QR modal"
-                    onClick={() => setQrOpen(false)}
-                    className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
-                    style={{ background: 'var(--surface-soft)', color: 'var(--ink-muted)' }}
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div
-                  className="mx-auto w-44 h-44 rounded-2xl flex items-center justify-center mb-3"
-                  style={{ background: '#FFFFFF' }}
-                >
-                  <QrCode className="w-32 h-32 text-slate-900" strokeWidth={1.6} />
-                </div>
-                <p className="text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
-                  {networkStatus?.wifiIp
-                    ? `Local Wi-Fi IP: ${networkStatus.wifiIp}`
-                    : 'Scan from Android, iPhone, macOS, or Windows when Wi-Fi blocks discovery.'}
-                </p>
-              </motion.div>
-            </>
-          )}
-        </AnimatePresence>
+        {/* Real Scannable QR Code & Direct IP/Link Pairing Modal */}
+        <QrConnectModal
+          open={qrOpen}
+          deviceName={deviceName}
+          wifiIp={networkStatus?.wifiIp || ''}
+          connectUrl={networkStatus?.connectUrl || ''}
+          onClose={() => setQrOpen(false)}
+          onOpenWifi={handleEnableWifi}
+          onConnectByInput={handleConnectByInput}
+        />
       </main>
     </div>
   )

@@ -1,16 +1,21 @@
 import { motion } from 'motion/react'
-import { QrCode, Smartphone, Laptop, Monitor, Plus, Wifi, Bluetooth } from 'lucide-react'
+import { QrCode, Smartphone, Laptop, Monitor, Plus, Wifi, Bluetooth, RefreshCw } from 'lucide-react'
 import type { GalleryPhoto, OSType, PeerDevice } from '../data'
 import { PhotoArt } from './PhotoArt'
+import type { NetworkStatus } from './SettingsSheet'
 
 interface SendViewProps {
   selectedPhotos: GalleryPhoto[]
   peers: PeerDevice[]
   connectingPeerId: string | null
   isNativeAndroid: boolean
+  networkStatus: NetworkStatus | null
   onSelectPeer: (peer: PeerDevice) => void
   onEditSelection: () => void
   onOpenQr: () => void
+  onRescan: () => void
+  onEnableWifi: () => void
+  onEnableBluetooth: () => void
 }
 
 function OSIcon({ os }: { os: OSType }) {
@@ -24,12 +29,18 @@ export function SendView({
   peers,
   connectingPeerId,
   isNativeAndroid,
+  networkStatus,
   onSelectPeer,
   onEditSelection,
   onOpenQr,
+  onRescan,
+  onEnableWifi,
+  onEnableBluetooth,
 }: SendViewProps) {
   const totalMb = selectedPhotos.reduce((sum, p) => sum + p.sizeMb, 0)
   const leadPhoto = selectedPhotos[0]
+  const wifiOff = isNativeAndroid && networkStatus && !networkStatus.wifiEnabled && !networkStatus.wifiReady
+  const btOff = isNativeAndroid && networkStatus && !networkStatus.btEnabled
 
   return (
     <div className="phone-scroll flex-1 overflow-y-auto px-5 pt-2 pb-24 space-y-4">
@@ -88,6 +99,38 @@ export function SendView({
         </button>
       </motion.div>
 
+      {/* Quick Enable Radio Chips when Wi-Fi or Bluetooth is turned off on Android */}
+      {(wifiOff || btOff) && (
+        <div className="flex flex-wrap gap-2">
+          {wifiOff && (
+            <button
+              type="button"
+              onClick={onEnableWifi}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[12px] font-semibold cursor-pointer"
+              style={{ background: 'var(--accent)', color: '#FFFFFF' }}
+            >
+              <Wifi className="w-3.5 h-3.5" />
+              <span>Turn on Wi-Fi</span>
+            </button>
+          )}
+          {btOff && (
+            <button
+              type="button"
+              onClick={onEnableBluetooth}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[12px] font-semibold border cursor-pointer"
+              style={{
+                background: 'var(--surface)',
+                borderColor: 'var(--line)',
+                color: 'var(--ink)',
+              }}
+            >
+              <Bluetooth className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+              <span>Turn on Bluetooth</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Nearby Devices Card */}
       <div
         className="rounded-3xl p-4 border"
@@ -96,23 +139,37 @@ export function SendView({
           borderColor: 'var(--line)',
         }}
       >
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between gap-2 mb-4">
           <h3 className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>
             Share to devices nearby
           </h3>
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.94 }}
-            onClick={onOpenQr}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold cursor-pointer"
-            style={{
-              background: 'var(--accent-soft)',
-              color: 'var(--accent)',
-            }}
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>QR or link</span>
-          </motion.button>
+          <div className="flex items-center gap-1.5">
+            {isNativeAndroid && (
+              <motion.button
+                type="button"
+                aria-label="Rescan nearby devices"
+                whileTap={{ scale: 0.88, rotate: 90 }}
+                onClick={onRescan}
+                className="w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+                style={{ background: 'var(--surface-soft)', color: 'var(--ink-muted)' }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </motion.button>
+            )}
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.94 }}
+              onClick={onOpenQr}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold cursor-pointer"
+              style={{
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+              }}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>QR or link</span>
+            </motion.button>
+          </div>
         </div>
 
         {peers.length === 0 ? (
@@ -132,10 +189,10 @@ export function SendView({
             </div>
             <div className="space-y-1">
               <div className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>
-                Looking for nearby devices...
+                Scanning Wi-Fi &amp; Bluetooth...
               </div>
-              <p className="text-[12px] leading-relaxed max-w-[230px]" style={{ color: 'var(--ink-muted)' }}>
-                Open WaveDrop on another device on the same Wi-Fi or Bluetooth and switch it to Receive.
+              <p className="text-[12px] leading-relaxed max-w-[235px]" style={{ color: 'var(--ink-muted)' }}>
+                Open WaveDrop on another device on the same Wi-Fi or Bluetooth and keep it on Receive.
               </p>
             </div>
           </div>
@@ -193,7 +250,7 @@ export function SendView({
           className="w-full mt-4 pt-3 border-t text-[12px] font-medium underline underline-offset-4 cursor-pointer"
           style={{ borderColor: 'var(--line)', color: 'var(--ink-muted)' }}
         >
-          Can't find the device you're looking for?
+          Can't find the device? Connect via QR or IP
         </button>
       </div>
     </div>

@@ -4,10 +4,14 @@ import type { MenuPanel, PeerDevice, VisibilityMode } from '../data'
 
 export interface NetworkStatus {
   wifiIp: string
+  wifiEnabled?: boolean
   wifiReady: boolean
+  btEnabled?: boolean
   mdnsActive: boolean
   bleActive: boolean
   serverReady: boolean
+  modelName?: string
+  connectUrl?: string
 }
 
 interface SettingsSheetProps {

@@ -1,6 +1,8 @@
 package com.wavedrop.app;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothAdapter;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -12,6 +14,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
@@ -31,6 +34,7 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity implements WaveDropEngine.EventListener {
 
     private static final int PERM_REQUEST_CODE = 4545;
+    private static final int BT_ENABLE_CODE = 4546;
 
     private final ExecutorService shareExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -60,7 +64,13 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     public void onResume() {
         super.onResume();
         attachJsBridge();
-        if (engine != null) engine.start();
+        if (engine != null) {
+            engine.start();
+            mainHandler.postDelayed(() -> {
+                injectNativeFlag();
+                engine.emitNetworkStatus();
+            }, 300L);
+        }
         if (pendingShareJson != null) {
             scheduleShareDispatch(pendingShareJson);
         }
@@ -78,6 +88,19 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         if (wv == null) return;
         wv.addJavascriptInterface(new NativeBridge(), "WaveDropNative");
         jsBridgeAttached = true;
+        injectNativeFlag();
+    }
+
+    private void injectNativeFlag() {
+        if (bridge == null) return;
+        WebView wv = bridge.getWebView();
+        if (wv == null) return;
+        String statusJson = engine != null ? engine.buildStatusJson() : "{}";
+        wv.evaluateJavascript(
+            "window.__WAVEDROP_NATIVE__ = true;" +
+            "window.dispatchEvent(new CustomEvent('wavedrop:native-ready', { detail: " + statusJson + " }));",
+            null
+        );
     }
 
     private void requestDiscoveryPermissions() {
@@ -112,6 +135,14 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         }
     }
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == BT_ENABLE_CODE && engine != null) {
+            engine.rescan();
+        }
+    }
+
     private void handleShareIntent(Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
@@ -129,7 +160,6 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         }
         if (uris.isEmpty()) return;
 
-        // Keep real URIs in the native engine so TCP transfer sends actual full-resolution files!
         if (engine != null) engine.setSharedUris(uris);
 
         shareExecutor.execute(() -> {
@@ -270,6 +300,55 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
         @JavascriptInterface
         public void requestPermissions() {
             mainHandler.post(MainActivity.this::requestDiscoveryPermissions);
+        }
+
+        @JavascriptInterface
+        public void openWifiPanel() {
+            mainHandler.post(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+                    } else {
+                        startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+                    }
+                } catch (Exception e) {
+                    try { startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)); } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @SuppressLint("MissingPermission")
+        @JavascriptInterface
+        public void enableBluetooth() {
+            mainHandler.post(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.BLUETOOTH_CONNECT)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        requestDiscoveryPermissions();
+                        return;
+                    }
+                    Intent enableIntent = new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE);
+                    startActivityForResult(enableIntent, BT_ENABLE_CODE);
+                } catch (Exception e) {
+                    try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); } catch (Exception ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void rescanPeers() {
+            if (engine != null) engine.rescan();
+        }
+
+        @JavascriptInterface
+        public String connectByLink(String linkOrIp) {
+            return engine != null ? engine.addPeerFromLinkOrIp(linkOrIp) : "";
+        }
+
+        @JavascriptInterface
+        public String getStatusJson() {
+            return engine != null ? engine.buildStatusJson() : "{}";
         }
 
         @JavascriptInterface

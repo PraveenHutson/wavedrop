@@ -1,0 +1,197 @@
+<svg width="2180" height="940" viewBox="0 0 2180 940" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="Plus Jakarta Sans, Inter, sans-serif">
+  <defs>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3B6BFF"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <radialGradient id="auraLight" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#3B6BFF" stop-opacity="0.52"/>
+      <stop offset="48%" stop-color="#60B2FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#60B2FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraDark" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#3B6BFF" stop-opacity="0.62"/>
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="photo1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="42%" stop-color="#7C3AED"/>
+      <stop offset="78%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#FDE68A"/>
+    </linearGradient>
+    <linearGradient id="photo2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="50%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#93C5FD"/>
+    </linearGradient>
+    <linearGradient id="photo3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#064E3B"/>
+      <stop offset="52%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#5EEAD4"/>
+    </linearGradient>
+    <filter id="blurBig" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+    <clipPath id="clipCard"><rect x="0" y="0" width="262" height="282" rx="30"/></clipPath>
+  </defs>
+
+  <rect width="2180" height="940" rx="28" fill="#0B1120"/>
+  <text x="56" y="54" fill="#F1F5FB" font-size="24" font-weight="700">WaveDrop v2 — Updated Mobile Flows (No History · Top-Right ⋮ Menu · Onboarding · Real QR)</text>
+
+  <!-- Screen 1: Onboarding -->
+  <g transform="translate(56, 92)">
+    <text x="195" y="-12" text-anchor="middle" fill="#94A3B8" font-size="14" font-weight="600">01 · First-Launch Setup</text>
+    <rect width="390" height="780" rx="44" fill="#F4F7FC" stroke="#FFFFFF" stroke-width="5"/>
+    <rect x="163" y="88" width="64" height="64" rx="20" fill="url(#brandGrad)"/>
+    <path d="M181 128C186 117 191 113 195 113C199 113 204 117 209 128" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-opacity="0.6"/>
+    <path d="M195 103C195 103 187 114 187 121C187 125.4 190.6 129 195 129C199.4 129 203 125.4 203 121C203 114 195 103 195 103Z" fill="#FFFFFF"/>
+    <text x="195" y="192" text-anchor="middle" fill="#0F172A" font-size="24" font-weight="700">Set up WaveDrop</text>
+    <text x="195" y="218" text-anchor="middle" fill="#52607A" font-size="13">Name this phone so nearby devices recognize</text>
+    <text x="195" y="236" text-anchor="middle" fill="#52607A" font-size="13">you, then turn on Wi-Fi or Bluetooth.</text>
+
+    <text x="32" y="294" fill="#52607A" font-size="12.5" font-weight="600">Name of this phone</text>
+    <rect x="28" y="306" width="334" height="54" rx="16" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08"/>
+    <text x="52" y="339" fill="#0F172A" font-size="15" font-weight="600">Praveen's Pixel 9</text>
+
+    <text x="32" y="398" fill="#52607A" font-size="12.5" font-weight="600">Turn on to send and receive</text>
+    <rect x="28" y="410" width="334" height="72" rx="16" fill="#FFFFFF" stroke="#10B981" stroke-opacity="0.45"/>
+    <rect x="44" y="426" width="40" height="40" rx="12" fill="#10B981" fill-opacity="0.14"/>
+    <text x="98" y="443" fill="#0F172A" font-size="14" font-weight="600">Wi-Fi</text>
+    <text x="98" y="462" fill="#52607A" font-size="12">Connected · 192.168.1.42</text>
+    <rect x="292" y="432" width="52" height="28" rx="14" fill="#10B981" fill-opacity="0.14"/>
+    <text x="318" y="451" text-anchor="middle" fill="#10B981" font-size="12" font-weight="600">On</text>
+
+    <rect x="28" y="496" width="334" height="72" rx="16" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08"/>
+    <rect x="44" y="512" width="40" height="40" rx="12" fill="#3B6BFF" fill-opacity="0.14"/>
+    <text x="98" y="529" fill="#0F172A" font-size="14" font-weight="600">Bluetooth</text>
+    <text x="98" y="548" fill="#52607A" font-size="12">Helps discover devices nearby</text>
+    <rect x="272" y="518" width="72" height="28" rx="14" fill="#3B6BFF"/>
+    <text x="308" y="537" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="600">Turn on</text>
+
+    <rect x="28" y="684" width="334" height="52" rx="26" fill="#3B6BFF"/>
+    <text x="195" y="716" text-anchor="middle" fill="#FFFFFF" font-size="15" font-weight="600">Continue</text>
+    <text x="195" y="756" text-anchor="middle" fill="#52607A" font-size="11.5">Change your name anytime in top-right ⋮ menu</text>
+  </g>
+
+  <!-- Screen 2: Ready to Receive (Light Aura) -->
+  <g transform="translate(476, 92)">
+    <text x="195" y="-12" text-anchor="middle" fill="#94A3B8" font-size="14" font-weight="600">02 · Receive (Light + ⋮ Menu)</text>
+    <rect width="390" height="780" rx="44" fill="#F4F7FC" stroke="#FFFFFF" stroke-width="5"/>
+    <circle cx="195" cy="360" r="185" fill="url(#auraLight)"/>
+    <rect x="22" y="26" width="146" height="32" rx="16" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08"/>
+    <circle cx="38" cy="42" r="4" fill="#10B981"/>
+    <text x="50" y="47" fill="#0F172A" font-size="12.5" font-weight="600">Praveen's Pixel</text>
+    <circle cx="348" cy="42" r="18" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08"/>
+    <circle cx="348" cy="36" r="1.8" fill="#0F172A"/><circle cx="348" cy="42" r="1.8" fill="#0F172A"/><circle cx="348" cy="48" r="1.8" fill="#0F172A"/>
+
+    <text x="195" y="360" text-anchor="middle" fill="#0F172A" font-size="24" font-weight="700">Ready to receive...</text>
+    <text x="195" y="388" text-anchor="middle" fill="#52607A" font-size="13.5">You're visible to everyone nearby</text>
+    <text x="195" y="408" text-anchor="middle" fill="#52607A" font-size="13.5">while this screen is on</text>
+
+    <rect x="75" y="704" width="240" height="48" rx="24" fill="#FFFFFF" stroke="#0F172A" stroke-opacity="0.08"/>
+    <rect x="80" y="709" width="114" height="38" rx="19" fill="#3B6BFF"/>
+    <text x="137" y="733" text-anchor="middle" fill="#FFFFFF" font-size="13.5" font-weight="600">↓ Receive</text>
+    <text x="253" y="733" text-anchor="middle" fill="#52607A" font-size="13.5" font-weight="600">↑ Send</text>
+  </g>
+
+  <!-- Screen 3: Send Scanning + Radio Chips -->
+  <g transform="translate(896, 92)">
+    <text x="195" y="-12" text-anchor="middle" fill="#94A3B8" font-size="14" font-weight="600">03 · Send (Scanning + QR)</text>
+    <rect width="390" height="780" rx="44" fill="#080D18" stroke="#1E293B" stroke-width="5"/>
+    <rect x="22" y="26" width="146" height="32" rx="16" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <circle cx="38" cy="42" r="4" fill="#34D399"/>
+    <text x="50" y="47" fill="#F1F5FB" font-size="12.5" font-weight="600">Praveen's Pixel</text>
+    <circle cx="348" cy="42" r="18" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <circle cx="348" cy="36" r="1.8" fill="#F1F5FB"/><circle cx="348" cy="42" r="1.8" fill="#F1F5FB"/><circle cx="348" cy="48" r="1.8" fill="#F1F5FB"/>
+
+    <!-- Selected preview -->
+    <rect x="22" y="76" width="346" height="68" rx="16" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.09"/>
+    <rect x="34" y="86" width="48" height="48" rx="12" fill="url(#photo1)"/>
+    <text x="94" y="107" fill="#F1F5FB" font-size="14" font-weight="600">3 items</text>
+    <text x="94" y="126" fill="#8FA0BC" font-size="12">13.9 MB ready</text>
+    <rect x="302" y="96" width="54" height="28" rx="14" fill="#182238"/>
+    <text x="329" y="114" text-anchor="middle" fill="#F1F5FB" font-size="12" font-weight="600">Edit</text>
+
+    <!-- Scanning card -->
+    <rect x="22" y="164" width="346" height="310" rx="24" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.09"/>
+    <text x="40" y="196" fill="#F1F5FB" font-size="14" font-weight="600">Share to devices nearby</text>
+    <rect x="268" y="177" width="84" height="28" rx="14" fill="#3B6BFF" fill-opacity="0.22"/>
+    <text x="310" y="195" text-anchor="middle" fill="#60A5FA" font-size="11.5" font-weight="600">QR or link</text>
+
+    <circle cx="195" cy="296" r="44" stroke="#3B6BFF" stroke-opacity="0.4" stroke-width="2"/>
+    <circle cx="195" cy="296" r="24" fill="#3B6BFF" fill-opacity="0.22"/>
+    <text x="195" y="368" text-anchor="middle" fill="#F1F5FB" font-size="14" font-weight="600">Scanning Wi-Fi &amp; Bluetooth...</text>
+    <text x="195" y="390" text-anchor="middle" fill="#8FA0BC" font-size="12">Open WaveDrop on another device</text>
+    <text x="195" y="408" text-anchor="middle" fill="#8FA0BC" font-size="12">and keep it on Receive.</text>
+    <line x1="40" y1="432" x2="350" y2="432" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="195" y="456" text-anchor="middle" fill="#8FA0BC" font-size="12">Can't find the device? Connect via QR or IP</text>
+
+    <!-- Bottom pill -->
+    <rect x="75" y="704" width="240" height="48" rx="24" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <text x="137" y="733" text-anchor="middle" fill="#8FA0BC" font-size="13.5" font-weight="600">↓ Receive</text>
+    <rect x="196" y="709" width="114" height="38" rx="19" fill="#3B6BFF"/>
+    <text x="253" y="733" text-anchor="middle" fill="#FFFFFF" font-size="13.5" font-weight="600">↑ Send</text>
+  </g>
+
+  <!-- Screen 4: Gallery -> Share Sheet -->
+  <g transform="translate(1316, 92)">
+    <text x="195" y="-12" text-anchor="middle" fill="#94A3B8" font-size="14" font-weight="600">04 · Gallery → Share Sheet</text>
+    <rect width="390" height="780" rx="44" fill="#F4F7FC" stroke="#FFFFFF" stroke-width="5"/>
+    <text x="24" y="54" fill="#0F172A" font-size="20" font-weight="700">3 selected</text>
+    <rect x="20" y="78" width="110" height="110" rx="16" fill="url(#photo1)"/>
+    <rect x="140" y="78" width="110" height="110" rx="16" fill="url(#photo2)"/>
+    <rect x="260" y="78" width="110" height="110" rx="16" fill="url(#photo3)"/>
+    <rect x="20" y="200" width="110" height="110" rx="16" fill="#334155"/>
+    <rect x="140" y="200" width="110" height="110" rx="16" fill="#C2410C"/>
+    <rect x="260" y="200" width="110" height="110" rx="16" fill="#64748B"/>
+
+    <!-- Share sheet overlay -->
+    <rect x="0" y="456" width="390" height="324" rx="28" fill="#FFFFFF"/>
+    <text x="24" y="492" fill="#0F172A" font-size="16" font-weight="700">3 items</text>
+    <text x="24" y="512" fill="#52607A" font-size="12.5">13.9 MB · Share via</text>
+    <text x="24" y="548" fill="#52607A" font-size="11.5" font-weight="600">Direct share via WaveDrop</text>
+    <circle cx="52" cy="586" r="24" fill="url(#brandGrad)"/>
+    <text x="52" y="592" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">MP</text>
+    <text x="52" y="628" text-anchor="middle" fill="#0F172A" font-size="11.5" font-weight="600">MacBook</text>
+    <line x1="24" y1="648" x2="366" y2="648" stroke="#0F172A" stroke-opacity="0.08"/>
+    <rect x="28" y="668" width="58" height="58" rx="16" fill="url(#brandGrad)"/>
+    <path d="M46 704C49 697 53 694 57 694C61 694 65 697 68 704" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.6"/>
+    <path d="M57 683C57 683 50 692 50 698C50 701.8 53.1 705 57 705C60.9 705 64 701.8 64 698C64 692 57 683 57 683Z" fill="#FFFFFF"/>
+    <text x="57" y="746" text-anchor="middle" fill="#3B6BFF" font-size="12" font-weight="700">WaveDrop</text>
+    <rect x="118" y="668" width="58" height="58" rx="16" fill="#EF4444" fill-opacity="0.6"/>
+    <text x="147" y="746" text-anchor="middle" fill="#52607A" font-size="11.5">Mail</text>
+    <rect x="208" y="668" width="58" height="58" rx="16" fill="#10B981" fill-opacity="0.6"/>
+    <text x="237" y="746" text-anchor="middle" fill="#52607A" font-size="11.5">Messages</text>
+    <rect x="298" y="668" width="58" height="58" rx="16" fill="#F59E0B" fill-opacity="0.6"/>
+    <text x="327" y="746" text-anchor="middle" fill="#52607A" font-size="11.5">Notes</text>
+  </g>
+
+  <!-- Screen 5: Blurred Receiving Card -->
+  <g transform="translate(1736, 92)">
+    <text x="195" y="-12" text-anchor="middle" fill="#94A3B8" font-size="14" font-weight="600">05 · Receiving Progress Card</text>
+    <rect width="390" height="780" rx="44" fill="#080D18" stroke="#1E293B" stroke-width="5"/>
+    <circle cx="195" cy="360" r="190" fill="url(#auraDark)"/>
+    <rect x="128" y="168" width="134" height="32" rx="16" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <text x="195" y="189" text-anchor="middle" fill="#F1F5FB" font-size="12.5" font-weight="600">MacBook Pro</text>
+
+    <g transform="translate(64, 224)">
+      <g clip-path="url(#clipCard)">
+        <rect width="262" height="282" fill="url(#photo1)" filter="url(#blurBig)"/>
+        <rect width="262" height="282" fill="#0A0F1C" fill-opacity="0.38"/>
+      </g>
+      <circle cx="131" cy="112" r="38" stroke="#FFFFFF" stroke-opacity="0.25" stroke-width="6" fill="none"/>
+      <circle cx="131" cy="112" r="38" stroke="#60A5FA" stroke-width="6" stroke-linecap="round" stroke-dasharray="238.7" stroke-dashoffset="90" transform="rotate(-90 131 112)" fill="none"/>
+      <text x="131" y="118" text-anchor="middle" fill="#FFFFFF" font-size="17" font-weight="700">62%</text>
+      <text x="131" y="180" text-anchor="middle" fill="#FFFFFF" font-size="17" font-weight="700">Receiving...</text>
+      <text x="131" y="200" text-anchor="middle" fill="#FFFFFF" fill-opacity="0.82" font-size="12">3 items · Wi-Fi · Direct</text>
+      <rect x="85" y="222" width="92" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.92"/>
+      <text x="131" y="244" text-anchor="middle" fill="#0F172A" font-size="13" font-weight="600">Cancel</text>
+    </g>
+
+    <rect x="75" y="704" width="240" height="48" rx="24" fill="#11192A" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <rect x="80" y="709" width="114" height="38" rx="19" fill="#3B6BFF"/>
+    <text x="137" y="733" text-anchor="middle" fill="#FFFFFF" font-size="13.5" font-weight="600">↓ Receive</text>
+    <text x="253" y="733" text-anchor="middle" fill="#8FA0BC" font-size="13.5" font-weight="600">↑ Send</text>
+  </g>
+</svg>
