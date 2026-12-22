@@ -71,7 +71,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     }
 
     @Override
-    protected void onStart() {
+    public void onStart() {
         super.onStart();
         attachJsBridge();
         mainHandler.postDelayed(() -> {
@@ -103,7 +103,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     }
 
     @Override
-    protected void onStop() {
+    public void onStop() {
         // Only stop discovery when leaving the app, NOT when a system dialog takes focus (onPause)!
         if (engine != null) engine.stopAsync();
         super.onStop();
