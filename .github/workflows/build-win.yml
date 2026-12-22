@@ -1,0 +1,47 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Windows Portable EXE
+        run: npm run dist:win
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveDrop-Windows-exe
+          path: release/WaveDrop-Windows.exe
+          retention-days: 30
+
+      - name: Publish Windows EXE Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-latest
+          name: WaveDrop Windows PC EXE
+          body: |
+            Portable **WaveDrop** Windows executable (no installation needed).
+            - Connects directly with WaveDrop Android phones on the same Wi-Fi or hotspot (UDP `45454` + TCP `45455`).
+            - Saves received photos to `Pictures\WaveDrop`, videos to `Videos\WaveDrop`, and files to `Downloads\WaveDrop`.
+            - Supports picking or dragging photos & videos to send back to your phone.
+          files: release/WaveDrop-Windows.exe

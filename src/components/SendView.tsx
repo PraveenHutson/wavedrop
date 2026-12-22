@@ -95,7 +95,7 @@ export function SendView({
             color: 'var(--ink)',
           }}
         >
-          Edit
+          {selectedPhotos.length > 0 ? 'Edit' : 'Pick files'}
         </button>
       </motion.div>
 

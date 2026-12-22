@@ -41,6 +41,9 @@ interface WaveDropNativeApi {
   connectByLink: (linkOrIp: string) => string
   getStatusJson: () => string
   refreshNetwork: () => void
+  pickFiles?: () => Promise<Array<{ name?: string; sizeMb?: number; dataUrl?: string }>>
+  stageDroppedFiles?: (paths: string[]) => Promise<Array<{ name?: string; sizeMb?: number; dataUrl?: string }>>
+  openReceivedFolder?: () => void
 }
 
 interface NativePeerPayload {
@@ -81,8 +84,10 @@ function detectIsNativeAndroid(): boolean {
   const win = window as unknown as {
     WaveDropNative?: WaveDropNativeApi
     __WAVEDROP_NATIVE__?: boolean
+    __WAVEDROP_DESKTOP__?: boolean
     Capacitor?: { isNativePlatform?: () => boolean }
   }
+  if (win.__WAVEDROP_DESKTOP__) return true
   if (win.WaveDropNative || win.__WAVEDROP_NATIVE__) return true
   if (win.Capacitor?.isNativePlatform?.()) return true
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
@@ -405,6 +410,29 @@ export default function App() {
     ])
     setMode('send')
     return true
+  }
+
+  const handlePickOrEditFiles = async () => {
+    const bridge = getNativeBridge()
+    if (bridge?.pickFiles) {
+      const items = await bridge.pickFiles()
+      if (Array.isArray(items) && items.length > 0) {
+        const mapped: GalleryPhoto[] = items.map((item, idx) => ({
+          id: `picked-${Date.now()}-${idx}`,
+          title: item.name || `File ${idx + 1}`,
+          sizeMb: typeof item.sizeMb === 'number' && item.sizeMb > 0 ? item.sizeMb : 1.0,
+          date: 'Today',
+          gradient: 'linear-gradient(135deg, #1E3A8A 0%, #3B6BFF 50%, #22D3EE 100%)',
+          accent: '#60A5FA',
+          motif: 'alpine',
+          dataUrl: item.dataUrl || undefined,
+        }))
+        setGalleryPhotos((prev) => [...mapped, ...prev.filter((p) => !p.id.startsWith('picked-'))])
+        setSelectedPhotoIds(mapped.map((m) => m.id))
+      }
+      return
+    }
+    setMode('gallery')
   }
 
   const startTransfer = (peer: PeerDevice, direction: 'sending' | 'receiving') => {
@@ -731,7 +759,7 @@ export default function App() {
                   isNativeAndroid={isNativeAndroid}
                   networkStatus={networkStatus}
                   onSelectPeer={(peer) => startTransfer(peer, 'sending')}
-                  onEditSelection={() => setMode('gallery')}
+                  onEditSelection={handlePickOrEditFiles}
                   onOpenQr={() => {
                     getNativeBridge()?.refreshNetwork()
                     setQrOpen(true)
