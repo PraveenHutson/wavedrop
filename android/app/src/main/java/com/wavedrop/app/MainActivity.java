@@ -71,21 +71,26 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     }
 
     @Override
-    public void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
         attachJsBridge();
-        // Let the WebView finish painting cleanly before starting radio/NFC discovery
         mainHandler.postDelayed(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (engine != null) engine.startAsync();
-            enableNfcReader();
             if (!nativeReadySent) {
                 nativeReadySent = true;
                 injectNativeFlag();
             } else if (engine != null) {
                 engine.emitNetworkStatusAsync();
             }
-        }, 700L);
+        }, 500L);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        attachJsBridge();
+        enableNfcReader();
         if (pendingShareJson != null) {
             scheduleShareDispatch(pendingShareJson);
         }
@@ -94,8 +99,14 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     @Override
     public void onPause() {
         disableNfcReader();
-        if (engine != null) engine.stopAsync();
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        // Only stop discovery when leaving the app, NOT when a system dialog takes focus (onPause)!
+        if (engine != null) engine.stopAsync();
+        super.onStop();
     }
 
     private void enableNfcReader() {
@@ -203,8 +214,15 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PERM_REQUEST_CODE && engine != null) {
-            engine.rescan();
+        if (requestCode == PERM_REQUEST_CODE && engine != null && grantResults != null) {
+            boolean anyGranted = false;
+            for (int r : grantResults) {
+                if (r == PackageManager.PERMISSION_GRANTED) {
+                    anyGranted = true;
+                    break;
+                }
+            }
+            if (anyGranted) engine.rescan();
         }
     }
 
@@ -440,6 +458,7 @@ public class MainActivity extends BridgeActivity implements WaveDropEngine.Event
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         if (engine != null) engine.destroy();
         shareExecutor.shutdownNow();
         super.onDestroy();

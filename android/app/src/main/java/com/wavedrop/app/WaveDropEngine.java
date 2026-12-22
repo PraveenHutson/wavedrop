@@ -600,8 +600,16 @@ public class WaveDropEngine {
 
     // ==================== ANDROID NSD (mDNS) ====================
 
+    private boolean hasNearbyWifiPerm() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
     private void startNsdRegistration() {
-        if (nsdManager == null || nsdRegistered) return;
+        if (nsdManager == null || nsdRegistered || !hasNearbyWifiPerm()) return;
         try {
             NsdServiceInfo info = new NsdServiceInfo();
             String safeName = deviceName.replaceAll("[^A-Za-z0-9 ]", "").trim();
@@ -632,7 +640,7 @@ public class WaveDropEngine {
     }
 
     private void startNsdDiscovery() {
-        if (nsdManager == null || nsdDiscovering) return;
+        if (nsdManager == null || nsdDiscovering || !hasNearbyWifiPerm()) return;
         try {
             final NsdManager.DiscoveryListener discListener = new NsdManager.DiscoveryListener() {
                 @Override public void onStartDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
