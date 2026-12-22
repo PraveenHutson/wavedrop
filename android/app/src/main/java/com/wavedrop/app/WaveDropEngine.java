@@ -20,8 +20,6 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
-import android.net.nsd.NsdManager;
-import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
 import android.nfc.NfcAdapter;
 import android.os.Build;
@@ -82,7 +80,6 @@ public class WaveDropEngine {
 
     private static final int DISCOVERY_PORT = 45454;
     private static final int TRANSFER_PORT = 45455;
-    private static final String SERVICE_TYPE = "_wavedrop._tcp.";
     private static final UUID BLE_SERVICE_UUID =
         UUID.fromString("7d8c2a10-4b9f-4e6a-9c31-a0b1c2d3e4f5");
     private static final long PEER_TTL_MS = 8000L;
@@ -134,11 +131,6 @@ public class WaveDropEngine {
     private DatagramSocket udpSocket;
     private ServerSocket tcpServer;
     private Socket activeClientSocket;
-    private NsdManager nsdManager;
-    private NsdManager.RegistrationListener nsdRegListener;
-    private NsdManager.DiscoveryListener nsdDiscListener;
-    private volatile boolean nsdRegistered = false;
-    private volatile boolean nsdDiscovering = false;
 
     private BluetoothLeAdvertiser bleAdvertiser;
     private BluetoothLeScanner bleScanner;
@@ -155,7 +147,6 @@ public class WaveDropEngine {
         this.listener = listener;
         this.deviceId = "wd-" + UUID.randomUUID().toString().substring(0, 8);
         this.deviceName = getModelName();
-        this.nsdManager = (NsdManager) this.context.getSystemService(Context.NSD_SERVICE);
         // Prime cached status off the UI thread
         try {
             JSONObject init = new JSONObject();
@@ -289,7 +280,6 @@ public class WaveDropEngine {
         lastAdvertisedName = deviceName;
         refreshHcePayload();
         syncAdvertisingState();
-        startNsdDiscovery();
         startBleScanning();
         emitNetworkStatusNow();
     }
@@ -331,8 +321,6 @@ public class WaveDropEngine {
         beaconLoopActive.set(false);
         lastShouldAdvertise = false;
 
-        stopNsdRegistration();
-        stopNsdDiscovery();
         stopBleAdvertising();
         stopBleScanning();
 
@@ -355,8 +343,8 @@ public class WaveDropEngine {
             }
             sendProbeOnce();
             if (shouldAdvertise()) sendBeaconOnce();
-            if (!nsdDiscovering) startNsdDiscovery();
             if (!bleScanning) startBleScanning();
+            lastSubnetScanMs = 0L; // allow immediate user-triggered rescan
             scanLocalSubnetAsync();
             emitPeers();
             emitNetworkStatusNow();
@@ -420,12 +408,9 @@ public class WaveDropEngine {
 
     private void syncAdvertisingState() {
         if (shouldAdvertise()) {
-            stopNsdRegistration();
-            startNsdRegistration();
             stopBleAdvertising();
             startBleAdvertising();
         } else {
-            stopNsdRegistration();
             stopBleAdvertising();
         }
     }
@@ -596,101 +581,6 @@ public class WaveDropEngine {
             }
         }
         if (removed) emitPeers();
-    }
-
-    // ==================== ANDROID NSD (mDNS) ====================
-
-    private boolean hasNearbyWifiPerm() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES)
-                == PackageManager.PERMISSION_GRANTED;
-        }
-        return true;
-    }
-
-    private void startNsdRegistration() {
-        if (nsdManager == null || nsdRegistered || !hasNearbyWifiPerm()) return;
-        try {
-            NsdServiceInfo info = new NsdServiceInfo();
-            String safeName = deviceName.replaceAll("[^A-Za-z0-9 ]", "").trim();
-            if (safeName.isEmpty()) safeName = "Phone";
-            info.setServiceName("WaveDrop-" + safeName);
-            info.setServiceType(SERVICE_TYPE);
-            info.setPort(TRANSFER_PORT);
-            final NsdManager.RegistrationListener regListener = new NsdManager.RegistrationListener() {
-                @Override public void onServiceRegistered(NsdServiceInfo s) { nsdRegistered = true; }
-                @Override public void onRegistrationFailed(NsdServiceInfo s, int e) { nsdRegistered = false; }
-                @Override public void onServiceUnregistered(NsdServiceInfo s) { nsdRegistered = false; }
-                @Override public void onUnregistrationFailed(NsdServiceInfo s, int e) {}
-            };
-            nsdRegListener = regListener;
-            nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, regListener);
-        } catch (Exception ignored) { nsdRegistered = false; }
-    }
-
-    private void stopNsdRegistration() {
-        NsdManager.RegistrationListener l = nsdRegListener;
-        nsdRegListener = null;
-        if (nsdManager == null || l == null) {
-            nsdRegistered = false;
-            return;
-        }
-        try { nsdManager.unregisterService(l); } catch (Exception ignored) {}
-        nsdRegistered = false;
-    }
-
-    private void startNsdDiscovery() {
-        if (nsdManager == null || nsdDiscovering || !hasNearbyWifiPerm()) return;
-        try {
-            final NsdManager.DiscoveryListener discListener = new NsdManager.DiscoveryListener() {
-                @Override public void onStartDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
-                @Override public void onStopDiscoveryFailed(String t, int e) { nsdDiscovering = false; }
-                @Override public void onDiscoveryStarted(String t) { nsdDiscovering = true; }
-                @Override public void onDiscoveryStopped(String t) { nsdDiscovering = false; }
-                @Override public void onServiceLost(NsdServiceInfo s) {}
-
-                @Override
-                public void onServiceFound(NsdServiceInfo service) {
-                    if (service.getServiceType() == null || !service.getServiceType().contains("_wavedrop")) return;
-                    try {
-                        nsdManager.resolveService(service, new NsdManager.ResolveListener() {
-                            @Override public void onResolveFailed(NsdServiceInfo s, int e) {}
-                            @Override public void onServiceResolved(NsdServiceInfo resolved) {
-                                InetAddress host = resolved.getHost();
-                                if (host == null) return;
-                                String ip = host.getHostAddress();
-                                if (ip == null || ip.equals(getLocalIpv4())) return;
-                                String cleanName = resolved.getServiceName()
-                                    .replaceFirst("^WaveDrop-", "").trim();
-                                if (cleanName.isEmpty()) cleanName = "WaveDrop Device";
-                                for (PeerRecord p : peers.values()) {
-                                    if (ip.equals(p.ip)) {
-                                        p.lastSeenMs = System.currentTimeMillis();
-                                        return;
-                                    }
-                                }
-                                String id = "nsd-" + ip;
-                                peers.put(id, new PeerRecord(id, cleanName, "Android", ip, resolved.getPort(), "Wi-Fi", false));
-                                emitPeers();
-                            }
-                        });
-                    } catch (Exception ignored) {}
-                }
-            };
-            nsdDiscListener = discListener;
-            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discListener);
-        } catch (Exception ignored) { nsdDiscovering = false; }
-    }
-
-    private void stopNsdDiscovery() {
-        NsdManager.DiscoveryListener l = nsdDiscListener;
-        nsdDiscListener = null;
-        if (nsdManager == null || l == null) {
-            nsdDiscovering = false;
-            return;
-        }
-        try { nsdManager.stopServiceDiscovery(l); } catch (Exception ignored) {}
-        nsdDiscovering = false;
     }
 
     // ==================== BLUETOOTH LE PRESENCE ====================
@@ -1235,7 +1125,7 @@ public class WaveDropEngine {
             o.put("wifiEnabled", isWifiEnabled());
             o.put("wifiReady", !ip.isEmpty());
             o.put("btEnabled", isBluetoothEnabled());
-            o.put("mdnsActive", nsdDiscovering || nsdRegistered);
+            o.put("mdnsActive", udpSocket != null && !udpSocket.isClosed());
             o.put("bleActive", bleScanning || bleAdvertising);
             o.put("serverReady", tcpServer != null && !tcpServer.isClosed());
             o.put("modelName", getModelName());

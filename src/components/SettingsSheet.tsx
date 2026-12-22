@@ -240,7 +240,7 @@ export function SettingsSheet({
                       ok: networkStatus ? networkStatus.wifiReady : true,
                     },
                     {
-                      name: 'mDNS / Bonjour (_wavedrop._tcp)',
+                      name: 'LAN discovery (UDP + TCP)',
                       status: networkStatus ? (networkStatus.mdnsActive ? 'Running' : 'Idle') : 'Running',
                       ok: networkStatus ? networkStatus.mdnsActive : true,
                     },
